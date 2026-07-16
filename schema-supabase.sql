@@ -12,6 +12,7 @@ create table if not exists profiles (
 );
 
 -- 2) Metas Anuais
+-- Máx. 8 metas anuais (limite aplicado na interface).
 create table if not exists yearly_goals (
   id uuid primary key default gen_random_uuid(),
   title text not null,
@@ -24,11 +25,14 @@ create table if not exists yearly_goals (
     check (status in ('Não iniciada','Em andamento','Em risco','Concluída','Cancelada')),
   notes text,
   next_action text,
+  target_value numeric,          -- alvo: 12000000 para "faturar 12 milhões"
+  unit text not null default 'R$', -- R$, seguidores, lojas, clientes, unidades, %
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
 
 -- 3) Metas Trimestrais
+-- Máx. 5 por meta anual (limite aplicado na interface).
 create table if not exists quarterly_goals (
   id uuid primary key default gen_random_uuid(),
   yearly_goal_id uuid not null references yearly_goals(id) on delete cascade,
@@ -40,11 +44,16 @@ create table if not exists quarterly_goals (
     check (status in ('Não iniciada','Em andamento','Em risco','Concluída','Cancelada')),
   notes text,
   next_action text,
+  target_value numeric,
+  unit text not null default 'R$',
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
 
 -- 4) Metas Mensais
+-- Máx. 10 por meta trimestral (limite aplicado na interface).
+-- realized_value só existe aqui: trimestral e anual somam o que foi lançado
+-- nas mensais. É o único ponto onde o resultado é informado.
 create table if not exists monthly_goals (
   id uuid primary key default gen_random_uuid(),
   quarterly_goal_id uuid not null references quarterly_goals(id) on delete cascade,
@@ -56,6 +65,9 @@ create table if not exists monthly_goals (
     check (status in ('Não iniciada','Em andamento','Em risco','Concluída','Cancelada')),
   notes text,
   next_action text,
+  target_value numeric,
+  unit text not null default 'R$',
+  realized_value numeric not null default 0,
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );

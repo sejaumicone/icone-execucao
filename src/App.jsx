@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { supabase } from "./supabaseClient";
+import { fmtValue, pct, suggestQuarterlyTarget, suggestMonthlyTarget } from "./goalMath";
 import {
   LayoutDashboard, Target, Calendar, CalendarDays, Settings, CheckCircle2,
   Circle, AlertTriangle, ChevronRight, ChevronLeft, Plus, X,
@@ -46,6 +47,14 @@ const AREAS = ["Comercial", "Marketing", "Financeiro", "Operações", "Atendimen
 const PRIORITIES = ["Baixa", "Média", "Alta", "Urgente"];
 const TASK_STATUS = ["Não iniciada", "Em andamento", "Aguardando", "Concluída", "Cancelada"];
 const GOAL_STATUS = ["Não iniciada", "Em andamento", "Em risco", "Concluída", "Cancelada"];
+const UNITS = ["R$", "clientes", "seguidores", "lojas", "unidades", "%"];
+
+const LIMITS = { yearly: 8, quarterly: 5, monthly: 10 };
+const LIMIT_MSG = {
+  yearly: `Limite de ${LIMITS.yearly} metas anuais atingido. Conclua ou exclua uma para criar outra.`,
+  quarterly: `Limite de ${LIMITS.quarterly} metas trimestrais por meta anual atingido.`,
+  monthly: `Limite de ${LIMITS.monthly} metas mensais por meta trimestral atingido.`,
+};
 
 const priorityColor = {
   Baixa: { bg: T.grayBg, text: T.gray },
@@ -67,6 +76,7 @@ const fmtDate = (d) =>
   d ? new Date(d + "T00:00:00").toLocaleDateString("pt-BR", { day: "2-digit", month: "short" }) : "";
 const daysBetween = (a, b) => Math.round((new Date(b) - new Date(a)) / 86400000);
 const isSameDay = (a, b) => a === b;
+
 
 /* ---------------------------------------------------------------------- */
 /* UI primitives                                                           */
@@ -314,6 +324,8 @@ function Dashboard({ session }) {
 
   /* ---------------- derived progress ---------------- */
 
+  /* Execução — quanto do checklist foi feito. Sobe por média. */
+
   const monthlyProgress = (id) => {
     const list = tasks.filter((t) => t.monthly_goal_id === id && t.status !== "Cancelada");
     if (list.length === 0) return 0;
@@ -331,9 +343,42 @@ function Dashboard({ session }) {
     return Math.round(list.reduce((acc, q) => acc + quarterlyProgress(q.id), 0) / list.length);
   };
 
+  /* Resultado — quanto do valor foi atingido. Sobe por SOMA, não média:
+     o realizado só é lançado na meta mensal; trimestral e anual somam. */
+
+  const monthlyRealized = (id) => Number(monthlyGoals.find((m) => m.id === id)?.realized_value) || 0;
+  const quarterlyRealized = (id) =>
+    monthlyGoals.filter((m) => m.quarterly_goal_id === id).reduce((acc, m) => acc + (Number(m.realized_value) || 0), 0);
+  const yearlyRealized = (id) =>
+    quarterlyGoals.filter((q) => q.yearly_goal_id === id).reduce((acc, q) => acc + quarterlyRealized(q.id), 0);
+
+  const monthlyResult = (id) => {
+    const g = monthlyGoals.find((m) => m.id === id);
+    return pct(g?.realized_value, g?.target_value);
+  };
+  const quarterlyResult = (id) => {
+    const g = quarterlyGoals.find((q) => q.id === id);
+    return pct(quarterlyRealized(id), g?.target_value);
+  };
+  const yearlyResult = (id) => {
+    const g = yearlyGoals.find((y) => y.id === id);
+    return pct(yearlyRealized(id), g?.target_value);
+  };
+
   const overallYearly = useMemo(() => (yearlyGoals.length ? Math.round(yearlyGoals.reduce((a, g) => a + yearlyProgress(g.id), 0) / yearlyGoals.length) : 0), [yearlyGoals, quarterlyGoals, monthlyGoals, tasks]);
   const overallQuarterly = useMemo(() => (quarterlyGoals.length ? Math.round(quarterlyGoals.reduce((a, g) => a + quarterlyProgress(g.id), 0) / quarterlyGoals.length) : 0), [quarterlyGoals, monthlyGoals, tasks]);
   const overallMonthly = useMemo(() => (monthlyGoals.length ? Math.round(monthlyGoals.reduce((a, g) => a + monthlyProgress(g.id), 0) / monthlyGoals.length) : 0), [monthlyGoals, tasks]);
+
+  /* Média dos percentuais de resultado. Só entram metas com valor definido —
+     e são percentuais, não valores: somar R$ com seguidores não faria sentido. */
+  const avgResult = (goals, resultFn) => {
+    const withTarget = goals.filter((g) => Number(g.target_value) > 0);
+    if (withTarget.length === 0) return null;
+    return Math.round(withTarget.reduce((a, g) => a + resultFn(g.id), 0) / withTarget.length);
+  };
+  const overallYearlyResult = useMemo(() => avgResult(yearlyGoals, yearlyResult), [yearlyGoals, quarterlyGoals, monthlyGoals]);
+  const overallQuarterlyResult = useMemo(() => avgResult(quarterlyGoals, quarterlyResult), [quarterlyGoals, monthlyGoals]);
+  const overallMonthlyResult = useMemo(() => avgResult(monthlyGoals, monthlyResult), [monthlyGoals]);
 
   const today = todayStr();
   const activeTasks = tasks.filter((t) => t.status !== "Cancelada");
@@ -419,7 +464,17 @@ function Dashboard({ session }) {
     await loadAll();
   };
 
+  /* Limites: 8 metas anuais; 5 trimestrais por anual; 10 mensais por trimestral. */
+  const countFor = (level, parentId) => {
+    if (level === "yearly") return yearlyGoals.length;
+    if (level === "quarterly") return quarterlyGoals.filter((q) => q.yearly_goal_id === parentId).length;
+    return monthlyGoals.filter((m) => m.quarterly_goal_id === parentId).length;
+  };
+  const limitReached = (level, parentId) => countFor(level, parentId) >= LIMITS[level];
+
   const addGoal = async (level, data) => {
+    const parentId = level === "quarterly" ? data.yearly_goal_id : level === "monthly" ? data.quarterly_goal_id : null;
+    if (limitReached(level, parentId)) { setErrorMsg(LIMIT_MSG[level]); setModal(null); return; }
     const table = { yearly: "yearly_goals", quarterly: "quarterly_goals", monthly: "monthly_goals" }[level];
     const { data: inserted, error } = await supabase.from(table).insert(data).select().single();
     if (error) { setErrorMsg(error.message); return; }
@@ -429,10 +484,25 @@ function Dashboard({ session }) {
     setModal(null);
   };
 
+  const updateGoal = async (level, id, patch) => {
+    const table = { yearly: "yearly_goals", quarterly: "quarterly_goals", monthly: "monthly_goals" }[level];
+    const setter = { yearly: setYearlyGoals, quarterly: setQuarterlyGoals, monthly: setMonthlyGoals }[level];
+    setter((prev) => prev.map((g) => (g.id === id ? { ...g, ...patch } : g)));
+    const { error } = await supabase.from(table).update(patch).eq("id", id);
+    if (error) setErrorMsg(error.message);
+  };
+
   const addTask = async (data) => {
     const { data: inserted, error } = await supabase.from("tasks").insert(data).select().single();
     if (error) { setErrorMsg(error.message); return; }
     setTasks((p) => [...p, inserted]);
+    setModal(null);
+  };
+
+  const addTasksBulk = async (rows) => {
+    const { data: inserted, error } = await supabase.from("tasks").insert(rows).select();
+    if (error) { setErrorMsg(error.message); return; }
+    setTasks((p) => [...p, ...(inserted || [])]);
     setModal(null);
   };
 
@@ -509,6 +579,7 @@ function Dashboard({ session }) {
         {view === "dashboard" && (
           <DashboardView
             overallYearly={overallYearly} overallQuarterly={overallQuarterly} overallMonthly={overallMonthly}
+            overallYearlyResult={overallYearlyResult} overallQuarterlyResult={overallQuarterlyResult} overallMonthlyResult={overallMonthlyResult}
             doneToday={doneToday} pending={pending} overdue={overdue} todayTasks={todayTasks} upcoming={upcoming}
             goalsAtRisk={goalsAtRisk} overloaded={overloaded} history={history} nextActions={nextActions}
             nameOf={nameOf} toggleTask={toggleTask} openTask={(t) => setModal({ type: "editTask", task: t })}
@@ -517,41 +588,52 @@ function Dashboard({ session }) {
 
         {view === "yearly" && !detail && (
           <GoalListView title="Metas Anuais" subtitle="Objetivos macro da empresa para o ano." items={yearlyGoals}
-            progressFn={yearlyProgress} nameOf={nameOf} onOpen={(id) => setDetail({ level: "yearly", id })} onAdd={() => setModal({ type: "yearly" })} />
+            progressFn={yearlyProgress} resultFn={yearlyResult} realizedFn={yearlyRealized}
+            nameOf={nameOf} onOpen={(id) => setDetail({ level: "yearly", id })} onAdd={() => setModal({ type: "yearly" })}
+            limit={LIMITS.yearly} limitReached={limitReached("yearly")} limitMsg={LIMIT_MSG.yearly} />
         )}
         {view === "quarterly" && !detail && (
           <GoalListView title="Metas Trimestrais" subtitle="Desdobramento tático das metas anuais." items={quarterlyGoals}
-            progressFn={quarterlyProgress} nameOf={nameOf} onOpen={(id) => setDetail({ level: "quarterly", id })} onAdd={() => setModal({ type: "quarterly" })}
+            progressFn={quarterlyProgress} resultFn={quarterlyResult} realizedFn={quarterlyRealized}
+            nameOf={nameOf} onOpen={(id) => setDetail({ level: "quarterly", id })} onAdd={() => setModal({ type: "quarterly" })}
             parentLabel={(g) => yearlyGoals.find((y) => y.id === g.yearly_goal_id)?.title} />
         )}
         {view === "monthly" && !detail && (
           <GoalListView title="Metas Mensais" subtitle="O que precisa avançar este mês." items={monthlyGoals}
-            progressFn={monthlyProgress} nameOf={nameOf} onOpen={(id) => setDetail({ level: "monthly", id })} onAdd={() => setModal({ type: "monthly" })}
+            progressFn={monthlyProgress} resultFn={monthlyResult} realizedFn={monthlyRealized}
+            nameOf={nameOf} onOpen={(id) => setDetail({ level: "monthly", id })} onAdd={() => setModal({ type: "monthly" })}
             parentLabel={(g) => quarterlyGoals.find((q) => q.id === g.quarterly_goal_id)?.title} />
         )}
 
         {view === "yearly" && detail?.level === "yearly" && (
           <YearlyDetail goal={yearlyGoals.find((g) => g.id === detail.id)} quarterlyGoals={quarterlyGoals.filter((q) => q.yearly_goal_id === detail.id)}
-            progressFn={quarterlyProgress} overallProgress={yearlyProgress(detail.id)} nameOf={nameOf}
+            progressFn={quarterlyProgress} resultFn={quarterlyResult} realizedFn={quarterlyRealized}
+            overallProgress={yearlyProgress(detail.id)} overallResult={yearlyResult(detail.id)} realized={yearlyRealized(detail.id)} nameOf={nameOf}
             onBack={() => setDetail(null)} onDelete={() => deleteGoal("yearly", detail.id)}
             onAddChild={() => setModal({ type: "quarterly", parentId: detail.id })}
+            limit={LIMITS.quarterly} limitReached={limitReached("quarterly", detail.id)} limitMsg={LIMIT_MSG.quarterly}
             onOpenChild={(id) => { setView("quarterly"); setDetail({ level: "quarterly", id }); }} />
         )}
         {view === "quarterly" && detail?.level === "quarterly" && (
           <QuarterlyDetail goal={quarterlyGoals.find((g) => g.id === detail.id)}
             parent={yearlyGoals.find((y) => y.id === quarterlyGoals.find((g) => g.id === detail.id)?.yearly_goal_id)}
             monthlyGoals={monthlyGoals.filter((m) => m.quarterly_goal_id === detail.id)}
-            progressFn={monthlyProgress} overallProgress={quarterlyProgress(detail.id)} nameOf={nameOf}
+            progressFn={monthlyProgress} resultFn={monthlyResult} realizedFn={monthlyRealized}
+            overallProgress={quarterlyProgress(detail.id)} overallResult={quarterlyResult(detail.id)} realized={quarterlyRealized(detail.id)} nameOf={nameOf}
             onBack={() => setDetail(null)} onDelete={() => deleteGoal("quarterly", detail.id)}
             onAddChild={() => setModal({ type: "monthly", parentId: detail.id })}
+            limit={LIMITS.monthly} limitReached={limitReached("monthly", detail.id)} limitMsg={LIMIT_MSG.monthly}
             onOpenChild={(id) => { setView("monthly"); setDetail({ level: "monthly", id }); }} />
         )}
         {view === "monthly" && detail?.level === "monthly" && (
           <MonthlyDetail goal={monthlyGoals.find((g) => g.id === detail.id)}
             parent={quarterlyGoals.find((q) => q.id === monthlyGoals.find((g) => g.id === detail.id)?.quarterly_goal_id)}
-            tasks={tasks.filter((t) => t.monthly_goal_id === detail.id)} overallProgress={monthlyProgress(detail.id)} nameOf={nameOf}
+            tasks={tasks.filter((t) => t.monthly_goal_id === detail.id)}
+            overallProgress={monthlyProgress(detail.id)} overallResult={monthlyResult(detail.id)} nameOf={nameOf}
             onBack={() => setDetail(null)} onDelete={() => deleteGoal("monthly", detail.id)}
             onAddTask={() => setModal({ type: "task", parentId: detail.id })}
+            onSuggest={() => setModal({ type: "suggest", goal: monthlyGoals.find((g) => g.id === detail.id) })}
+            onSaveRealized={(v) => updateGoal("monthly", detail.id, { realized_value: v })}
             toggleTask={toggleTask} deleteTask={deleteTask} openTask={(t) => setModal({ type: "editTask", task: t })} />
         )}
 
@@ -561,22 +643,32 @@ function Dashboard({ session }) {
       {modal && (
         <Modal onClose={() => setModal(null)}>
           {modal.type === "yearly" && (
-            <GoalForm title="Nova meta anual" fields={["title", "description", "area", "owner_id", "start_date", "end_date", "notes"]}
+            <GoalForm title="Nova meta anual" fields={["title", "description", "area", "owner_id", "target_value", "start_date", "end_date", "notes"]}
               profiles={profiles} onSubmit={(data) => addGoal("yearly", data)} onClose={() => setModal(null)} />
           )}
           {modal.type === "quarterly" && (
-            <GoalForm title="Nova meta trimestral" fields={["title", "yearly_goal_id", "area", "owner_id", "deadline", "next_action", "notes"]}
+            <GoalForm title="Nova meta trimestral" fields={["title", "yearly_goal_id", "area", "owner_id", "target_value", "deadline", "next_action", "notes"]}
               profiles={profiles} parentOptions={yearlyGoals} parentKey="yearly_goal_id" defaultParent={modal.parentId}
+              suggestFn={(d) => suggestQuarterlyTarget(yearlyGoals.find((y) => y.id === d.yearly_goal_id), d.deadline)}
+              unitFrom={(d) => yearlyGoals.find((y) => y.id === d.yearly_goal_id)?.unit}
               onSubmit={(data) => addGoal("quarterly", data)} onClose={() => setModal(null)} />
           )}
           {modal.type === "monthly" && (
-            <GoalForm title="Nova meta mensal" fields={["title", "quarterly_goal_id", "area", "owner_id", "deadline", "next_action", "notes"]}
+            <GoalForm title="Nova meta mensal" fields={["title", "quarterly_goal_id", "area", "owner_id", "target_value", "deadline", "next_action", "notes"]}
               profiles={profiles} parentOptions={quarterlyGoals} parentKey="quarterly_goal_id" defaultParent={modal.parentId}
+              suggestFn={(d) => suggestMonthlyTarget(quarterlyGoals.find((q) => q.id === d.quarterly_goal_id))}
+              unitFrom={(d) => quarterlyGoals.find((q) => q.id === d.quarterly_goal_id)?.unit}
               onSubmit={(data) => addGoal("monthly", data)} onClose={() => setModal(null)} />
           )}
           {modal.type === "task" && (
             <TaskForm title="Nova tarefa" profiles={profiles}
               onSubmit={(data) => addTask({ ...data, monthly_goal_id: modal.parentId })} onClose={() => setModal(null)} />
+          )}
+          {modal.type === "suggest" && (
+            <SuggestTasksModal goal={modal.goal}
+              parent={quarterlyGoals.find((q) => q.id === modal.goal?.quarterly_goal_id)}
+              profiles={profiles} defaultOwner={session.user.id}
+              onAdd={(rows) => addTasksBulk(rows)} onClose={() => setModal(null)} />
           )}
           {modal.type === "editTask" && (
             <TaskForm title="Editar tarefa" initial={modal.task} profiles={profiles}
@@ -594,7 +686,7 @@ function Dashboard({ session }) {
 /* Dashboard view                                                           */
 /* ---------------------------------------------------------------------- */
 
-function DashboardView({ overallYearly, overallQuarterly, overallMonthly, doneToday, pending, overdue, todayTasks, upcoming, goalsAtRisk, overloaded, history, nextActions, nameOf, toggleTask, openTask }) {
+function DashboardView({ overallYearly, overallQuarterly, overallMonthly, overallYearlyResult, overallQuarterlyResult, overallMonthlyResult, doneToday, pending, overdue, todayTasks, upcoming, goalsAtRisk, overloaded, history, nextActions, nameOf, toggleTask, openTask }) {
   const hour = new Date().getHours();
   const greeting = hour < 12 ? "Bom dia" : hour < 18 ? "Boa tarde" : "Boa noite";
   const totalTasks = doneToday + pending;
@@ -608,10 +700,22 @@ function DashboardView({ overallYearly, overallQuarterly, overallMonthly, doneTo
         </p>
       </div>
 
+      <p className="text-[11px] uppercase tracking-wide mb-2" style={{ color: T.textMuted }}>
+        Execução — quanto do checklist foi feito
+      </p>
       <div className="grid grid-cols-3 gap-3 mb-4">
         <MetricCard label="Meta anual" value={`${overallYearly}%`} tone="accent" />
         <MetricCard label="Meta trimestral" value={`${overallQuarterly}%`} tone="accent" />
         <MetricCard label="Meta mensal" value={`${overallMonthly}%`} tone="accent" />
+      </div>
+
+      <p className="text-[11px] uppercase tracking-wide mb-2" style={{ color: T.textMuted }}>
+        Resultado — quanto do valor foi atingido
+      </p>
+      <div className="grid grid-cols-3 gap-3 mb-4">
+        <MetricCard label="Meta anual" value={overallYearlyResult === null ? "—" : `${overallYearlyResult}%`} tone="green" />
+        <MetricCard label="Meta trimestral" value={overallQuarterlyResult === null ? "—" : `${overallQuarterlyResult}%`} tone="green" />
+        <MetricCard label="Meta mensal" value={overallMonthlyResult === null ? "—" : `${overallMonthlyResult}%`} tone="green" />
       </div>
       <div className="grid grid-cols-3 gap-3 mb-7">
         <MetricCard label="Concluídas hoje" value={doneToday} tone="green" />
@@ -808,15 +912,23 @@ function TaskRow({ task, nameOf, onToggle, onOpen, showDate }) {
 /* Goal list & detail views                                                */
 /* ---------------------------------------------------------------------- */
 
-function GoalListView({ title, subtitle, items, progressFn, nameOf, onOpen, onAdd, parentLabel }) {
+function GoalListView({ title, subtitle, items, progressFn, resultFn, realizedFn, nameOf, onOpen, onAdd, parentLabel, limit, limitReached, limitMsg }) {
   return (
     <div>
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="text-[22px] font-semibold tracking-tight">{title}</h1>
-          <p className="text-sm mt-1" style={{ color: T.textMuted }}>{subtitle}</p>
+          <p className="text-sm mt-1" style={{ color: T.textMuted }}>
+            {subtitle}{limit ? ` ${items.length} de ${limit}.` : ""}
+          </p>
         </div>
-        <GradientButton onClick={onAdd} className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl"><Plus size={16} /> Nova meta</GradientButton>
+        {limitReached ? (
+          <span className="text-[12px] px-3 py-2 rounded-xl" style={{ background: T.amberBg, color: T.amber }} title={limitMsg}>
+            Limite de {limit} atingido
+          </span>
+        ) : (
+          <GradientButton onClick={onAdd} className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl"><Plus size={16} /> Nova meta</GradientButton>
+        )}
       </div>
       {items.length === 0 ? (
         <Panel className="p-10"><EmptyState text="Nenhuma meta cadastrada ainda." /></Panel>
@@ -824,6 +936,8 @@ function GoalListView({ title, subtitle, items, progressFn, nameOf, onOpen, onAd
         <div className="grid grid-cols-2 gap-4">
           {items.map((g) => {
             const progress = progressFn(g.id);
+            const result = resultFn ? resultFn(g.id) : 0;
+            const hasTarget = Number(g.target_value) > 0;
             const st = statusColor[g.status] || statusColor["Não iniciada"];
             return (
               <Panel key={g.id} className="p-5 cursor-pointer transition-colors">
@@ -832,8 +946,22 @@ function GoalListView({ title, subtitle, items, progressFn, nameOf, onOpen, onAd
                     <p className="font-semibold text-[15px] leading-snug pr-3">{g.title}</p>
                     <ChevronRight size={16} className="shrink-0 mt-1" style={{ color: T.textMuted }} />
                   </div>
-                  {parentLabel && parentLabel(g) && <p className="text-[11.5px] mb-3 truncate" style={{ color: T.textMuted }}>{parentLabel(g)}</p>}
-                  <ProgressBar value={progress} tone={progress >= 70 ? "green" : progress >= 40 ? "accent" : "amber"} />
+                  {parentLabel && parentLabel(g) && <p className="text-[11.5px] mb-2 truncate" style={{ color: T.textMuted }}>{parentLabel(g)}</p>}
+                  {hasTarget && (
+                    <p className="text-[12.5px] mb-3 font-medium" style={{ color: T.accentText }}>
+                      {realizedFn ? `${fmtValue(realizedFn(g.id), g.unit)} de ` : "Meta: "}{fmtValue(g.target_value, g.unit)}
+                    </p>
+                  )}
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <span className="text-[10px] w-[62px] shrink-0" style={{ color: T.textMuted }}>Execução</span>
+                    <div className="flex-1"><ProgressBar value={progress} size="sm" tone={progress >= 70 ? "green" : progress >= 40 ? "accent" : "amber"} /></div>
+                    <span className="text-[10px] w-8 text-right shrink-0" style={{ color: T.textMuted }}>{progress}%</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] w-[62px] shrink-0" style={{ color: T.textMuted }}>Resultado</span>
+                    <div className="flex-1"><ProgressBar value={hasTarget ? result : 0} size="sm" tone={hasTarget ? (result >= 70 ? "green" : result >= 40 ? "accent" : "amber") : "gray"} /></div>
+                    <span className="text-[10px] w-8 text-right shrink-0" style={{ color: T.textMuted }}>{hasTarget ? `${result}%` : "—"}</span>
+                  </div>
                   <div className="flex items-center justify-between mt-3">
                     <div className="flex items-center gap-2">
                       <Avatar name={nameOf(g.owner_id)} size={22} />
@@ -851,7 +979,7 @@ function GoalListView({ title, subtitle, items, progressFn, nameOf, onOpen, onAd
   );
 }
 
-function DetailHeader({ label, title, description, owner, area, status, deadlineText, onBack, onDelete, progress }) {
+function DetailHeader({ label, title, description, owner, area, status, deadlineText, onBack, onDelete, progress, result, valueText }) {
   const st = statusColor[status] || statusColor["Não iniciada"];
   return (
     <div className="mb-6">
@@ -869,61 +997,91 @@ function DetailHeader({ label, title, description, owner, area, status, deadline
         </div>
         <IconButton icon={Trash2} onClick={onDelete} title="Excluir" />
       </div>
-      <div className="mt-4 max-w-[420px]">
-        <div className="flex items-center justify-between mb-1.5">
-          <span className="text-[12px]" style={{ color: T.textMuted }}>Progresso</span>
-          <span className="text-[12px] font-medium">{progress}%</span>
+      <div className="mt-4 max-w-[420px] flex flex-col gap-3">
+        <div>
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-[12px]" style={{ color: T.textMuted }}>Execução — checklist concluído</span>
+            <span className="text-[12px] font-medium">{progress}%</span>
+          </div>
+          <ProgressBar value={progress} tone={progress >= 70 ? "green" : progress >= 40 ? "accent" : "amber"} />
         </div>
-        <ProgressBar value={progress} tone={progress >= 70 ? "green" : progress >= 40 ? "accent" : "amber"} />
+        {valueText && (
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[12px]" style={{ color: T.textMuted }}>Resultado — {valueText}</span>
+              <span className="text-[12px] font-medium">{result}%</span>
+            </div>
+            <ProgressBar value={result} tone={result >= 70 ? "green" : result >= 40 ? "accent" : "amber"} />
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
-function YearlyDetail({ goal, quarterlyGoals, progressFn, overallProgress, nameOf, onBack, onDelete, onAddChild, onOpenChild }) {
+function ChildHeader({ label, count, limit, limitReached, limitMsg, onAdd }) {
+  return (
+    <div className="flex items-center justify-between mb-3">
+      <h3 className="font-semibold text-[14px]">
+        {label} <span className="font-normal text-[12px]" style={{ color: T.textMuted }}>({count} de {limit})</span>
+      </h3>
+      {limitReached ? (
+        <span className="text-[12px]" style={{ color: T.amber }} title={limitMsg}>Limite de {limit} atingido</span>
+      ) : (
+        <button onClick={onAdd} className="flex items-center gap-1 text-[13px] font-medium" style={{ color: T.accentText }}><Plus size={14} /> Adicionar</button>
+      )}
+    </div>
+  );
+}
+
+function YearlyDetail({ goal, quarterlyGoals, progressFn, resultFn, realizedFn, overallProgress, overallResult, realized, nameOf, onBack, onDelete, onAddChild, onOpenChild, limit, limitReached, limitMsg }) {
   if (!goal) return null;
+  const hasTarget = Number(goal.target_value) > 0;
   return (
     <div>
       <DetailHeader label="Metas Anuais" title={goal.title} description={goal.description} owner={nameOf(goal.owner_id)} area={goal.area} status={goal.status}
-        deadlineText={`${fmtDate(goal.start_date)} — ${fmtDate(goal.end_date)}`} onBack={onBack} onDelete={onDelete} progress={overallProgress} />
-      <div className="flex items-center justify-between mb-3">
-        <h3 className="font-semibold text-[14px]">Metas trimestrais relacionadas</h3>
-        <button onClick={onAddChild} className="flex items-center gap-1 text-[13px] font-medium" style={{ color: T.accentText }}><Plus size={14} /> Adicionar</button>
-      </div>
-      <ChildGoalList items={quarterlyGoals} progressFn={progressFn} nameOf={nameOf} onOpen={onOpenChild} />
+        deadlineText={`${fmtDate(goal.start_date)} — ${fmtDate(goal.end_date)}`} onBack={onBack} onDelete={onDelete}
+        progress={overallProgress} result={overallResult}
+        valueText={hasTarget ? `${fmtValue(realized, goal.unit)} de ${fmtValue(goal.target_value, goal.unit)}` : ""} />
+      <ChildHeader label="Metas trimestrais relacionadas" count={quarterlyGoals.length} limit={limit} limitReached={limitReached} limitMsg={limitMsg} onAdd={onAddChild} />
+      <ChildGoalList items={quarterlyGoals} progressFn={progressFn} resultFn={resultFn} realizedFn={realizedFn} nameOf={nameOf} onOpen={onOpenChild} />
     </div>
   );
 }
 
-function QuarterlyDetail({ goal, parent, monthlyGoals, progressFn, overallProgress, nameOf, onBack, onDelete, onAddChild, onOpenChild }) {
+function QuarterlyDetail({ goal, parent, monthlyGoals, progressFn, resultFn, realizedFn, overallProgress, overallResult, realized, nameOf, onBack, onDelete, onAddChild, onOpenChild, limit, limitReached, limitMsg }) {
   if (!goal) return null;
+  const hasTarget = Number(goal.target_value) > 0;
   return (
     <div>
       <DetailHeader label="Metas Trimestrais" title={goal.title} description={parent ? `Parte de: ${parent.title}` : ""} owner={nameOf(goal.owner_id)} area={goal.area} status={goal.status}
-        deadlineText={`até ${fmtDate(goal.deadline)}`} onBack={onBack} onDelete={onDelete} progress={overallProgress} />
+        deadlineText={`até ${fmtDate(goal.deadline)}`} onBack={onBack} onDelete={onDelete}
+        progress={overallProgress} result={overallResult}
+        valueText={hasTarget ? `${fmtValue(realized, goal.unit)} de ${fmtValue(goal.target_value, goal.unit)}` : ""} />
       {goal.next_action && (
         <div className="mb-6 rounded-xl p-3.5 flex items-center gap-2.5 max-w-[500px]" style={{ border: `1px solid ${T.accentBorder}`, background: T.accentBg }}>
           <Flag size={14} className="shrink-0" style={{ color: T.accentText }} />
           <div><p className="text-[11px] font-medium" style={{ color: T.accentText }}>Próxima ação</p><p className="text-[13.5px]">{goal.next_action}</p></div>
         </div>
       )}
-      <div className="flex items-center justify-between mb-3">
-        <h3 className="font-semibold text-[14px]">Metas mensais relacionadas</h3>
-        <button onClick={onAddChild} className="flex items-center gap-1 text-[13px] font-medium" style={{ color: T.accentText }}><Plus size={14} /> Adicionar</button>
-      </div>
-      <ChildGoalList items={monthlyGoals} progressFn={progressFn} nameOf={nameOf} onOpen={onOpenChild} />
+      <ChildHeader label="Metas mensais relacionadas" count={monthlyGoals.length} limit={limit} limitReached={limitReached} limitMsg={limitMsg} onAdd={onAddChild} />
+      <ChildGoalList items={monthlyGoals} progressFn={progressFn} resultFn={resultFn} realizedFn={realizedFn} nameOf={nameOf} onOpen={onOpenChild} />
     </div>
   );
 }
 
-function MonthlyDetail({ goal, parent, tasks, overallProgress, nameOf, onBack, onDelete, onAddTask, toggleTask, deleteTask, openTask }) {
-  if (!goal) return null;
+function MonthlyDetail({ goal, parent, tasks, overallProgress, overallResult, nameOf, onBack, onDelete, onAddTask, onSuggest, onSaveRealized, toggleTask, deleteTask, openTask }) {
   const [filter, setFilter] = useState("Todas");
+  if (!goal) return null;
   const filtered = filter === "Todas" ? tasks : tasks.filter((t) => t.status === filter);
+  const hasTarget = Number(goal.target_value) > 0;
   return (
     <div>
       <DetailHeader label="Metas Mensais" title={goal.title} description={parent ? `Parte de: ${parent.title}` : ""} owner={nameOf(goal.owner_id)} area={goal.area} status={goal.status}
-        deadlineText={`até ${fmtDate(goal.deadline)}`} onBack={onBack} onDelete={onDelete} progress={overallProgress} />
+        deadlineText={`até ${fmtDate(goal.deadline)}`} onBack={onBack} onDelete={onDelete}
+        progress={overallProgress} result={overallResult}
+        valueText={hasTarget ? `${fmtValue(goal.realized_value, goal.unit)} de ${fmtValue(goal.target_value, goal.unit)}` : ""} />
+      {hasTarget && <RealizedCard goal={goal} onSave={onSaveRealized} />}
       {goal.next_action && (
         <div className="mb-6 rounded-xl p-3.5 flex items-center gap-2.5 max-w-[500px]" style={{ border: `1px solid ${T.accentBorder}`, background: T.accentBg }}>
           <Flag size={14} className="shrink-0" style={{ color: T.accentText }} />
@@ -936,7 +1094,10 @@ function MonthlyDetail({ goal, parent, tasks, overallProgress, nameOf, onBack, o
             <button key={s} onClick={() => setFilter(s)} className="px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors" style={filter === s ? { background: T.panel, color: T.textPrimary } : { color: T.textMuted }}>{s}</button>
           ))}
         </div>
-        <button onClick={onAddTask} className="flex items-center gap-1 text-[13px] font-medium" style={{ color: T.accentText }}><Plus size={14} /> Nova tarefa</button>
+        <div className="flex items-center gap-4">
+          <button onClick={onSuggest} className="flex items-center gap-1 text-[13px] font-medium" style={{ color: T.accentText }}><Sparkles size={14} /> Sugerir tarefas</button>
+          <button onClick={onAddTask} className="flex items-center gap-1 text-[13px] font-medium" style={{ color: T.accentText }}><Plus size={14} /> Nova tarefa</button>
+        </div>
       </div>
       <Panel className="p-5">
         {filtered.length === 0 ? <EmptyState text="Nenhuma tarefa nesta categoria." /> : (
@@ -962,12 +1123,50 @@ function MonthlyDetail({ goal, parent, tasks, overallProgress, nameOf, onBack, o
   );
 }
 
-function ChildGoalList({ items, progressFn, nameOf, onOpen }) {
+/* Lançamento do valor realizado. Só existe na meta mensal —
+   trimestral e anual somam o que foi lançado aqui embaixo. */
+function RealizedCard({ goal, onSave }) {
+  const [value, setValue] = useState(String(goal.realized_value ?? 0));
+  const [saved, setSaved] = useState(false);
+  useEffect(() => { setValue(String(goal.realized_value ?? 0)); }, [goal.id, goal.realized_value]);
+
+  const dirty = Number(value || 0) !== Number(goal.realized_value || 0);
+  const commit = () => {
+    if (!dirty) return;
+    onSave(Number(value) || 0);
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2000);
+  };
+
+  return (
+    <Panel className="p-4 mb-6 max-w-[500px]">
+      <div className="flex items-center gap-2 mb-2.5">
+        <TrendingUp size={14} style={{ color: T.green }} />
+        <h3 className="font-semibold text-[13.5px]">Resultado do mês</h3>
+      </div>
+      <p className="text-[12px] mb-2.5" style={{ color: T.textMuted }}>
+        Quanto você realmente atingiu, de {fmtValue(goal.target_value, goal.unit)}. Isso sobe para o trimestre e para o ano.
+      </p>
+      <div className="flex items-center gap-2">
+        <span className="text-[13px] shrink-0" style={{ color: T.textSecondary }}>{goal.unit}</span>
+        <input type="number" min="0" step="any" className={inputCls} style={{ ...inputStyle, width: 160 }}
+          value={value} onChange={(e) => setValue(e.target.value)} onBlur={commit}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.currentTarget.blur(); } }} />
+        <GradientButton onClick={commit} disabled={!dirty} className="px-3.5 py-2 rounded-lg">Salvar</GradientButton>
+        {saved && <span className="text-[12px]" style={{ color: T.green }}>Salvo</span>}
+      </div>
+    </Panel>
+  );
+}
+
+function ChildGoalList({ items, progressFn, resultFn, realizedFn, nameOf, onOpen }) {
   if (items.length === 0) return <EmptyState text="Nenhuma meta relacionada ainda." />;
   return (
     <div className="grid grid-cols-2 gap-3">
       {items.map((g) => {
         const progress = progressFn(g.id);
+        const result = resultFn ? resultFn(g.id) : 0;
+        const hasTarget = Number(g.target_value) > 0;
         const st = statusColor[g.status] || statusColor["Não iniciada"];
         return (
           <Panel key={g.id} className="p-4 cursor-pointer transition-colors">
@@ -976,7 +1175,19 @@ function ChildGoalList({ items, progressFn, nameOf, onOpen }) {
                 <p className="font-medium text-[13.5px] leading-snug pr-2">{g.title}</p>
                 <ChevronRight size={14} className="shrink-0 mt-0.5" style={{ color: T.textMuted }} />
               </div>
-              <ProgressBar value={progress} size="sm" tone={progress >= 70 ? "green" : progress >= 40 ? "accent" : "amber"} />
+              {hasTarget && (
+                <p className="text-[11.5px] mb-2 font-medium" style={{ color: T.accentText }}>
+                  {realizedFn ? `${fmtValue(realizedFn(g.id), g.unit)} de ` : "Meta: "}{fmtValue(g.target_value, g.unit)}
+                </p>
+              )}
+              <div className="flex items-center gap-1.5 mb-1">
+                <span className="text-[10px] w-[58px] shrink-0" style={{ color: T.textMuted }}>Execução</span>
+                <div className="flex-1"><ProgressBar value={progress} size="sm" tone={progress >= 70 ? "green" : progress >= 40 ? "accent" : "amber"} /></div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] w-[58px] shrink-0" style={{ color: T.textMuted }}>Resultado</span>
+                <div className="flex-1"><ProgressBar value={hasTarget ? result : 0} size="sm" tone={hasTarget ? (result >= 70 ? "green" : result >= 40 ? "accent" : "amber") : "gray"} /></div>
+              </div>
               <div className="flex items-center justify-between mt-2.5">
                 <span className="text-[11px]" style={{ color: T.textMuted }}>{nameOf(g.owner_id)}</span>
                 <Pill label={g.status} tone={st} />
@@ -1003,14 +1214,29 @@ function Modal({ children, onClose }) {
   );
 }
 
-function GoalForm({ title, fields, profiles, onSubmit, onClose, parentOptions, parentKey, defaultParent }) {
+function GoalForm({ title, fields, profiles, onSubmit, onClose, parentOptions, parentKey, defaultParent, suggestFn, unitFrom }) {
   const [data, setData] = useState({
     title: "", description: "", area: AREAS[0], owner_id: profiles?.[0]?.id || null,
     start_date: todayStr(), end_date: todayStr(), deadline: todayStr(),
-    notes: "", next_action: "",
-    [parentKey]: defaultParent || parentOptions?.[0]?.id,
+    notes: "", next_action: "", target_value: "", unit: UNITS[0],
+    ...(parentKey ? { [parentKey]: defaultParent || parentOptions?.[0]?.id } : {}),
   });
+  // Enquanto o usuário não digitar um valor, o sugerido continua acompanhando
+  // as mudanças de meta-pai e prazo. Assim que ele digita, paramos de mexer.
+  const [valueTouched, setValueTouched] = useState(false);
   const set = (k, v) => setData((d) => ({ ...d, [k]: v }));
+
+  const suggested = suggestFn ? suggestFn(data) : "";
+  const parentUnit = unitFrom ? unitFrom(data) : null;
+
+  useEffect(() => {
+    if (!valueTouched && suggested !== "" && suggested !== null) set("target_value", String(suggested));
+  }, [suggested, valueTouched]);
+
+  useEffect(() => {
+    if (parentUnit && parentUnit !== data.unit) set("unit", parentUnit);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [parentUnit]);
 
   return (
     <div className="p-5">
@@ -1044,6 +1270,23 @@ function GoalForm({ title, fields, profiles, onSubmit, onClose, parentOptions, p
             </div>
           )}
         </div>
+        {fields.includes("target_value") && (
+          <div>
+            <FieldLabel>Valor da meta</FieldLabel>
+            <div className="grid grid-cols-[100px_1fr] gap-3">
+              <select className={inputCls} style={inputStyle} value={data.unit} onChange={(e) => set("unit", e.target.value)}>
+                {UNITS.map((u) => <option key={u}>{u}</option>)}
+              </select>
+              <input type="number" min="0" step="any" className={inputCls} style={inputStyle} placeholder="Ex: 12000000"
+                value={data.target_value} onChange={(e) => { setValueTouched(true); set("target_value", e.target.value); }} />
+            </div>
+            {suggested !== "" && suggested !== null && (
+              <p className="text-[11.5px] mt-1.5" style={{ color: T.textMuted }}>
+                Sugerido pelos meses restantes: <button type="button" onClick={() => { setValueTouched(true); set("target_value", String(suggested)); }} style={{ color: T.accentText }} className="font-medium">{fmtValue(suggested, data.unit)}</button>
+              </p>
+            )}
+          </div>
+        )}
         {fields.includes("start_date") && fields.includes("end_date") && (
           <div className="grid grid-cols-2 gap-3">
             <div><FieldLabel>Início</FieldLabel><input type="date" className={inputCls} style={inputStyle} value={data.start_date} onChange={(e) => set("start_date", e.target.value)} /></div>
@@ -1063,6 +1306,8 @@ function GoalForm({ title, fields, profiles, onSubmit, onClose, parentOptions, p
       <GradientButton disabled={!data.title.trim()} onClick={() => {
         const payload = { ...data };
         if (fields.includes("start_date")) delete payload.deadline; else { delete payload.start_date; delete payload.end_date; }
+        // Coluna numérica não aceita string vazia — meta sem valor vai como null.
+        payload.target_value = payload.target_value === "" ? null : Number(payload.target_value);
         onSubmit(payload);
       }} className="w-full mt-5 py-2.5 rounded-xl">Criar meta</GradientButton>
     </div>
@@ -1103,6 +1348,116 @@ function TaskForm({ title, initial, profiles, onSubmit, onDelete, onClose }) {
       </div>
       <GradientButton disabled={!data.name?.trim()} onClick={() => onSubmit(data)} className="w-full mt-5 py-2.5 rounded-xl">{initial ? "Salvar alterações" : "Criar tarefa"}</GradientButton>
       {initial && <button onClick={onDelete} className="w-full mt-2 text-[13px] font-medium py-2 rounded-xl transition-colors" style={{ color: T.red }}>Excluir tarefa</button>}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------- */
+/* Sugestão de tarefas por IA                                              */
+/* ---------------------------------------------------------------------- */
+
+function SuggestTasksModal({ goal, parent, profiles, defaultOwner, onAdd, onClose }) {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [suggestions, setSuggestions] = useState([]);
+  const [picked, setPicked] = useState({});
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      setLoading(true);
+      setError("");
+      const { data, error } = await supabase.functions.invoke("sugerir-tarefas", {
+        body: {
+          titulo: goal.title,
+          area: goal.area,
+          unidade: goal.unit,
+          valor_meta: goal.target_value,
+          prazo: goal.deadline,
+          meta_pai: parent?.title || null,
+        },
+      });
+      if (cancelled) return;
+      if (error) {
+        setError(
+          "Não consegui gerar as sugestões. Verifique se a chave ANTHROPIC_API_KEY está cadastrada nos secrets do Supabase."
+        );
+      } else if (data?.erro) {
+        setError(data.erro);
+      } else {
+        const list = data?.tarefas || [];
+        setSuggestions(list);
+        setPicked(Object.fromEntries(list.map((_, i) => [i, true])));
+      }
+      setLoading(false);
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [goal.id]);
+
+  const selected = suggestions.filter((_, i) => picked[i]);
+
+  const confirm = () => {
+    onAdd(
+      selected.map((s) => ({
+        monthly_goal_id: goal.id,
+        name: s.nome,
+        description: s.descricao,
+        priority: PRIORITIES.includes(s.prioridade) ? s.prioridade : "Média",
+        category: goal.area,
+        owner_id: defaultOwner,
+        deadline: goal.deadline,
+        task_date: todayStr(),
+        status: "Não iniciada",
+      }))
+    );
+  };
+
+  return (
+    <div className="p-5">
+      <div className="flex items-center justify-between mb-1">
+        <h3 className="font-semibold text-[16px] flex items-center gap-2"><Sparkles size={16} style={{ color: T.accentText }} /> Tarefas sugeridas</h3>
+        <IconButton icon={X} onClick={onClose} />
+      </div>
+      <p className="text-[12.5px] mb-4" style={{ color: T.textMuted }}>
+        Para a meta “{goal.title}”. Desmarque o que não fizer sentido.
+      </p>
+
+      {loading && (
+        <div className="flex items-center gap-2 py-8 justify-center">
+          <Loader2 className="animate-spin" size={18} style={{ color: T.accentText }} />
+          <span className="text-[13px]" style={{ color: T.textMuted }}>Pensando nas tarefas...</span>
+        </div>
+      )}
+
+      {error && <p className="text-[12.5px] py-4" style={{ color: T.red }}>{error}</p>}
+
+      {!loading && !error && suggestions.length === 0 && <EmptyState text="Nenhuma sugestão retornada." />}
+
+      {!loading && !error && suggestions.length > 0 && (
+        <div className="flex flex-col gap-2">
+          {suggestions.map((s, i) => (
+            <button key={i} onClick={() => setPicked((p) => ({ ...p, [i]: !p[i] }))}
+              className="rounded-xl p-3 text-left flex gap-2.5 items-start"
+              style={{ border: `1px solid ${picked[i] ? T.accentBorder : T.panelBorder}`, background: picked[i] ? T.accentBg : "#0E1019" }}>
+              {picked[i] ? <CheckCircle2 size={16} className="shrink-0 mt-0.5" style={{ color: T.accentText }} /> : <Circle size={16} className="shrink-0 mt-0.5" style={{ color: T.textMuted }} />}
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 mb-0.5">
+                  <p className="text-[13.5px] font-medium">{s.nome}</p>
+                  <Pill label={s.prioridade} tone={priorityColor[s.prioridade] || priorityColor["Média"]} />
+                </div>
+                <p className="text-[12px] leading-snug" style={{ color: T.textMuted }}>{s.descricao}</p>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {!loading && !error && suggestions.length > 0 && (
+        <GradientButton disabled={selected.length === 0} onClick={confirm} className="w-full mt-5 py-2.5 rounded-xl">
+          Adicionar {selected.length} {selected.length === 1 ? "tarefa" : "tarefas"}
+        </GradientButton>
+      )}
     </div>
   );
 }
