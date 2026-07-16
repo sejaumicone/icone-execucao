@@ -8,6 +8,7 @@ import {
   fmtValue, pct, monthsAheadInQuarter, suggestQuarterlyTarget, suggestMonthlyTarget,
   planningMonths, planQuarters, planMonths, lastDayOfMonth,
 } from "./goalMath.js";
+import { templateTasksFor } from "./taskTemplates.js";
 
 const JULHO = new Date(2026, 6, 16); // 16/jul/2026 (mês 6 = julho)
 const META_ANUAL_12M = { target_value: 12_000_000 };
@@ -127,4 +128,51 @@ test("meta sem valor desdobra sem alvo, nao com zero", () => {
   const qs = planQuarters(semValor, 0, JULHO);
   assert.equal(qs.length, 2);
   assert.equal(qs[0].target, null);
+});
+
+/* ---------------- cascata completa ----------------
+   Simula o que o app faz ao criar a meta anual: anual -> trimestres
+   -> meses -> tarefas. Confere que nada se perde no caminho.        */
+
+test("cascata da meta real: 2M vira 2 trimestres, 6 meses e 30 tarefas", () => {
+  const trimestres = planQuarters(META_REAL, 0, JULHO).slice(0, 5); // 5 = teto
+  assert.equal(trimestres.length, 2);
+
+  const meses = trimestres.flatMap((t) =>
+    planMonths({ deadline: t.deadline, target_value: t.target }, 0, JULHO).slice(0, 10) // 10 = teto
+  );
+  assert.equal(meses.length, 6); // jul..dez
+
+  // A soma dos meses fecha com a meta anual (tolerancia de arredondamento).
+  const somaMeses = meses.reduce((a, m) => a + m.target, 0);
+  assert.ok(Math.abs(somaMeses - 2_000_000) <= 6, `soma dos meses: ${somaMeses}`);
+
+  // 5 tarefas de esqueleto por meta mensal.
+  const tarefas = meses.flatMap(() => templateTasksFor("Comercial", "R$ 333.333"));
+  assert.equal(tarefas.length, 30);
+});
+
+test("teto de 5 trimestrais corta o excesso em meta plurianual", () => {
+  const longa = { start_date: "2026-07-16", end_date: "2028-12-31", target_value: 10_000_000 };
+  const qs = planQuarters(longa, 0, JULHO);
+  assert.ok(qs.length > 5, `gerou ${qs.length} trimestres`);
+  assert.equal(qs.slice(0, 5).length, 5); // o app corta em 5
+});
+
+test("tarefas de esqueleto trocam o alvo na descricao", () => {
+  const ts = templateTasksFor("Comercial", "R$ 333.333");
+  assert.equal(ts.length, 5);
+  assert.ok(ts.some((t) => t.descricao.includes("R$ 333.333")));
+  assert.ok(!ts.some((t) => t.descricao.includes("{alvo}")));
+});
+
+test("area desconhecida cai no Comercial em vez de quebrar", () => {
+  const ts = templateTasksFor("Area Inexistente", "R$ 100");
+  assert.equal(ts.length, 5);
+});
+
+test("meta sem valor nao escreve alvo vazio na tarefa", () => {
+  const ts = templateTasksFor("Financeiro", null);
+  assert.ok(ts.some((t) => t.descricao.includes("a meta do mês")));
+  assert.ok(!ts.some((t) => t.descricao.includes("{alvo}")));
 });

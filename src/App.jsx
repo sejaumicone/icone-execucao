@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { supabase } from "./supabaseClient";
 import { fmtValue, pct, suggestQuarterlyTarget, suggestMonthlyTarget, planQuarters, planMonths } from "./goalMath";
+import { templateTasksFor } from "./taskTemplates";
 import {
   LayoutDashboard, Target, Calendar, CalendarDays, Settings, CheckCircle2,
   Circle, AlertTriangle, ChevronRight, ChevronLeft, Plus, X,
@@ -294,6 +295,7 @@ function Dashboard({ session }) {
   const [detail, setDetail] = useState(null);
   const [modal, setModal] = useState(null);
   const [errorMsg, setErrorMsg] = useState("");
+  const [cascading, setCascading] = useState(false);
 
   const nameOf = (id) => profiles.find((p) => p.id === id)?.full_name || "—";
 
@@ -478,10 +480,100 @@ function Dashboard({ session }) {
     const table = { yearly: "yearly_goals", quarterly: "quarterly_goals", monthly: "monthly_goals" }[level];
     const { data: inserted, error } = await supabase.from(table).insert(data).select().single();
     if (error) { setErrorMsg(error.message); return; }
-    if (level === "yearly") setYearlyGoals((p) => [...p, inserted]);
-    if (level === "quarterly") setQuarterlyGoals((p) => [...p, inserted]);
-    if (level === "monthly") setMonthlyGoals((p) => [...p, inserted]);
     setModal(null);
+
+    // Meta anual monta o plano inteiro sozinha: trimestres, meses e tarefas.
+    if (level === "yearly") { await cascadeFromYearly(inserted); return; }
+    // Trimestral criada na mão ainda desdobra os meses dela.
+    if (level === "quarterly") { await cascadeFromQuarterly(inserted); return; }
+    setMonthlyGoals((p) => [...p, inserted]);
+  };
+
+  /* ---------------- desdobramento em cascata ----------------
+     Uma meta anual deriva trimestres, que derivam meses, que derivam
+     tarefas. Tudo proporcional, sem clique intermediário.         */
+
+  const buildMonthRows = (quarterly) =>
+    planMonths(quarterly, 0)
+      .slice(0, LIMITS.monthly)
+      .map((m) => ({
+        quarterly_goal_id: quarterly.id,
+        title: `${m.label} — ${quarterly.title.replace(/^T\d\/\d{4} — /, "")}`,
+        area: quarterly.area,
+        owner_id: quarterly.owner_id,
+        deadline: m.deadline,
+        target_value: m.target,
+        unit: quarterly.unit,
+        status: "Não iniciada",
+      }));
+
+  const buildTaskRows = (monthly) =>
+    templateTasksFor(monthly.area, Number(monthly.target_value) > 0 ? fmtValue(monthly.target_value, monthly.unit) : null)
+      .map((t) => ({
+        monthly_goal_id: monthly.id,
+        name: t.nome,
+        description: t.descricao,
+        owner_id: monthly.owner_id || session.user.id,
+        priority: t.prioridade,
+        category: monthly.area,
+        task_date: todayStr(),
+        deadline: monthly.deadline,
+        status: "Não iniciada",
+      }));
+
+  // Cria os meses de um trimestre e as tarefas de cada mês.
+  const cascadeFromQuarterly = async (quarterly) => {
+    const monthRows = buildMonthRows(quarterly);
+    if (monthRows.length === 0) { await loadAll(); return; }
+    const { data: months, error } = await supabase.from("monthly_goals").insert(monthRows).select();
+    if (error) { setErrorMsg(error.message); await loadAll(); return; }
+
+    const taskRows = (months || []).flatMap(buildTaskRows);
+    if (taskRows.length > 0) {
+      const { error: tErr } = await supabase.from("tasks").insert(taskRows);
+      if (tErr) setErrorMsg(`Metas criadas, mas as tarefas falharam: ${tErr.message}`);
+    }
+    await loadAll();
+  };
+
+  const cascadeFromYearly = async (yearly) => {
+    setCascading(true);
+    try {
+      const quarterRows = planQuarters(yearly, 0)
+        .slice(0, LIMITS.quarterly)
+        .map((q) => ({
+          yearly_goal_id: yearly.id,
+          title: `${q.label} — ${yearly.title}`,
+          area: yearly.area,
+          owner_id: yearly.owner_id,
+          deadline: q.deadline,
+          target_value: q.target,
+          unit: yearly.unit,
+          status: "Não iniciada",
+        }));
+      if (quarterRows.length === 0) { await loadAll(); return; }
+
+      const { data: quarters, error } = await supabase.from("quarterly_goals").insert(quarterRows).select();
+      if (error) { setErrorMsg(error.message); await loadAll(); return; }
+
+      const monthRows = (quarters || []).flatMap(buildMonthRows);
+      if (monthRows.length === 0) { await loadAll(); return; }
+
+      const { data: months, error: mErr } = await supabase.from("monthly_goals").insert(monthRows).select();
+      if (mErr) { setErrorMsg(mErr.message); await loadAll(); return; }
+
+      const taskRows = (months || []).flatMap(buildTaskRows);
+      if (taskRows.length > 0) {
+        const { error: tErr } = await supabase.from("tasks").insert(taskRows);
+        if (tErr) setErrorMsg(`Metas criadas, mas as tarefas falharam: ${tErr.message}`);
+      }
+      await loadAll();
+      // Abre a meta já desdobrada, para o resultado do clique ficar visível.
+      setView("yearly");
+      setDetail({ level: "yearly", id: yearly.id });
+    } finally {
+      setCascading(false);
+    }
   };
 
   const addGoalsBulk = async (level, rows) => {
@@ -579,6 +671,12 @@ function Dashboard({ session }) {
       </aside>
 
       <main className="flex-1 overflow-y-auto px-8 py-7 max-w-[1100px]">
+        {cascading && (
+          <div className="mb-5 rounded-xl p-3 text-[13px] flex items-center gap-2" style={{ background: T.accentBg, color: T.accentText, border: `1px solid ${T.accentBorder}` }}>
+            <Loader2 className="animate-spin" size={15} />
+            Montando o desdobramento: trimestres, meses e tarefas...
+          </div>
+        )}
         {errorMsg && (
           <div className="mb-5 rounded-xl p-3 text-[13px]" style={{ background: T.redBg, color: T.red, border: `1px solid ${T.redBg}` }}>
             {errorMsg}
