@@ -4,7 +4,10 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fmtValue, pct, monthsAheadInQuarter, suggestQuarterlyTarget, suggestMonthlyTarget } from "./goalMath.js";
+import {
+  fmtValue, pct, monthsAheadInQuarter, suggestQuarterlyTarget, suggestMonthlyTarget,
+  planningMonths, planQuarters, planMonths, lastDayOfMonth,
+} from "./goalMath.js";
 
 const JULHO = new Date(2026, 6, 16); // 16/jul/2026 (mês 6 = julho)
 const META_ANUAL_12M = { target_value: 12_000_000 };
@@ -52,4 +55,76 @@ test("formata por unidade", () => {
   assert.equal(fmtValue(5000, "seguidores"), "5.000 seguidores");
   assert.equal(fmtValue(3, "lojas"), "3 lojas");
   assert.equal(fmtValue(85, "%"), "85%");
+});
+
+/* ---------------- desdobramento automático ---------------- */
+
+// A meta real do Hitaran: 2 milhões entre 16/jul e 31/dez de 2026.
+const META_REAL = { start_date: "2026-07-16", end_date: "2026-12-31", target_value: 2_000_000, unit: "R$" };
+
+test("ultimo dia do mes", () => {
+  assert.equal(lastDayOfMonth(2026, 6), "2026-07-31");
+  assert.equal(lastDayOfMonth(2026, 1), "2026-02-28"); // fevereiro
+  assert.equal(lastDayOfMonth(2028, 1), "2028-02-29"); // bissexto
+  assert.equal(lastDayOfMonth(2026, 11), "2026-12-31");
+});
+
+test("meses do periodo que ainda nao encerraram (o corrente entra)", () => {
+  const m = planningMonths("2026-07-16", "2026-12-31", JULHO);
+  assert.equal(m.length, 6); // jul a dez
+  assert.deepEqual(m[0], { year: 2026, month: 6 });
+  assert.deepEqual(m[5], { year: 2026, month: 11 });
+});
+
+test("meses ja encerrados ficam de fora", () => {
+  const m = planningMonths("2026-01-01", "2026-12-31", JULHO);
+  assert.equal(m.length, 6); // jan-jun ja passaram
+  assert.deepEqual(m[0], { year: 2026, month: 6 });
+});
+
+test("meta de 2M em jul-dez desdobra em 2 trimestres que somam os 2M", () => {
+  const qs = planQuarters(META_REAL, 0, JULHO);
+  assert.equal(qs.length, 2);
+  assert.equal(qs[0].label, "T3/2026");
+  assert.equal(qs[0].months.length, 3); // jul, ago, set
+  assert.equal(qs[1].label, "T4/2026");
+  assert.equal(qs[1].months.length, 3); // out, nov, dez
+  // 2M / 6 meses = 333.333/mes -> cada trimestre leva 3 meses = 1M
+  assert.equal(qs[0].target, 1_000_000);
+  assert.equal(qs[1].target, 1_000_000);
+  assert.equal(qs[0].target + qs[1].target, 2_000_000); // nada se perde
+});
+
+test("prazo do trimestre nao passa do fim da meta anual", () => {
+  const curta = { start_date: "2026-07-16", end_date: "2026-08-31", target_value: 100_000 };
+  const qs = planQuarters(curta, 0, JULHO);
+  assert.equal(qs.length, 1);
+  assert.equal(qs[0].deadline, "2026-08-31"); // e nao 30/set
+});
+
+test("desconta o que ja foi realizado antes de distribuir", () => {
+  const qs = planQuarters(META_REAL, 500_000, JULHO);
+  assert.equal(qs[0].target + qs[1].target, 1_500_000); // falta 1,5M
+});
+
+test("trimestre de 1M em jul-set desdobra em 3 meses de ~333k", () => {
+  const trimestral = { deadline: "2026-09-30", target_value: 1_000_000 };
+  const ms = planMonths(trimestral, 0, JULHO);
+  assert.equal(ms.length, 3);
+  assert.equal(ms[0].label, "Julho/2026");
+  assert.equal(ms[2].label, "Setembro/2026");
+  assert.equal(ms[0].deadline, "2026-07-31");
+  assert.equal(ms[0].target, 333_333);
+});
+
+test("trimestre ja encerrado nao gera meses", () => {
+  const passado = { deadline: "2026-03-31", target_value: 1_000_000 };
+  assert.deepEqual(planMonths(passado, 0, JULHO), []);
+});
+
+test("meta sem valor desdobra sem alvo, nao com zero", () => {
+  const semValor = { start_date: "2026-07-16", end_date: "2026-12-31", target_value: null };
+  const qs = planQuarters(semValor, 0, JULHO);
+  assert.equal(qs.length, 2);
+  assert.equal(qs[0].target, null);
 });

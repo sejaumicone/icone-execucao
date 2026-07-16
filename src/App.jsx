@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { supabase } from "./supabaseClient";
-import { fmtValue, pct, suggestQuarterlyTarget, suggestMonthlyTarget } from "./goalMath";
+import { fmtValue, pct, suggestQuarterlyTarget, suggestMonthlyTarget, planQuarters, planMonths } from "./goalMath";
 import {
   LayoutDashboard, Target, Calendar, CalendarDays, Settings, CheckCircle2,
   Circle, AlertTriangle, ChevronRight, ChevronLeft, Plus, X,
@@ -484,6 +484,15 @@ function Dashboard({ session }) {
     setModal(null);
   };
 
+  const addGoalsBulk = async (level, rows) => {
+    const table = { yearly: "yearly_goals", quarterly: "quarterly_goals", monthly: "monthly_goals" }[level];
+    const { data: inserted, error } = await supabase.from(table).insert(rows).select();
+    if (error) { setErrorMsg(error.message); return; }
+    const setter = { yearly: setYearlyGoals, quarterly: setQuarterlyGoals, monthly: setMonthlyGoals }[level];
+    setter((p) => [...p, ...(inserted || [])]);
+    setModal(null);
+  };
+
   const updateGoal = async (level, id, patch) => {
     const table = { yearly: "yearly_goals", quarterly: "quarterly_goals", monthly: "monthly_goals" }[level];
     const setter = { yearly: setYearlyGoals, quarterly: setQuarterlyGoals, monthly: setMonthlyGoals }[level];
@@ -611,6 +620,7 @@ function Dashboard({ session }) {
             overallProgress={yearlyProgress(detail.id)} overallResult={yearlyResult(detail.id)} realized={yearlyRealized(detail.id)} nameOf={nameOf}
             onBack={() => setDetail(null)} onDelete={() => deleteGoal("yearly", detail.id)}
             onAddChild={() => setModal({ type: "quarterly", parentId: detail.id })}
+            onBreakdown={() => setModal({ type: "breakdownQuarters", goal: yearlyGoals.find((g) => g.id === detail.id) })}
             limit={LIMITS.quarterly} limitReached={limitReached("quarterly", detail.id)} limitMsg={LIMIT_MSG.quarterly}
             onOpenChild={(id) => { setView("quarterly"); setDetail({ level: "quarterly", id }); }} />
         )}
@@ -622,6 +632,7 @@ function Dashboard({ session }) {
             overallProgress={quarterlyProgress(detail.id)} overallResult={quarterlyResult(detail.id)} realized={quarterlyRealized(detail.id)} nameOf={nameOf}
             onBack={() => setDetail(null)} onDelete={() => deleteGoal("quarterly", detail.id)}
             onAddChild={() => setModal({ type: "monthly", parentId: detail.id })}
+            onBreakdown={() => setModal({ type: "breakdownMonths", goal: quarterlyGoals.find((g) => g.id === detail.id) })}
             limit={LIMITS.monthly} limitReached={limitReached("monthly", detail.id)} limitMsg={LIMIT_MSG.monthly}
             onOpenChild={(id) => { setView("monthly"); setDetail({ level: "monthly", id }); }} />
         )}
@@ -669,6 +680,39 @@ function Dashboard({ session }) {
               parent={quarterlyGoals.find((q) => q.id === modal.goal?.quarterly_goal_id)}
               profiles={profiles} defaultOwner={session.user.id}
               onAdd={(rows) => addTasksBulk(rows)} onClose={() => setModal(null)} />
+          )}
+          {modal.type === "breakdownQuarters" && (
+            <BreakdownModal level="quarterly" goal={modal.goal}
+              plan={planQuarters(modal.goal, yearlyRealized(modal.goal.id))}
+              limitLeft={LIMITS.quarterly - countFor("quarterly", modal.goal.id)}
+              onClose={() => setModal(null)}
+              onConfirm={(rows) => addGoalsBulk("quarterly", rows.map((r) => ({
+                yearly_goal_id: modal.goal.id,
+                title: `${r.label} — ${modal.goal.title}`,
+                area: modal.goal.area,
+                owner_id: modal.goal.owner_id,
+                deadline: r.deadline,
+                target_value: r.target === "" ? null : Number(r.target),
+                unit: modal.goal.unit,
+                status: "Não iniciada",
+              })))} />
+          )}
+          {modal.type === "breakdownMonths" && (
+            <BreakdownModal level="monthly" goal={modal.goal}
+              plan={planMonths(modal.goal, quarterlyRealized(modal.goal.id))}
+              limitLeft={LIMITS.monthly - countFor("monthly", modal.goal.id)}
+              onClose={() => setModal(null)}
+              onConfirm={(rows) => addGoalsBulk("monthly", rows.map((r) => ({
+                quarterly_goal_id: modal.goal.id,
+                // Tira o "T3/2026 — " herdado do trimestre para o título não virar uma fila de prefixos.
+                title: `${r.label} — ${modal.goal.title.replace(/^T\d\/\d{4} — /, "")}`,
+                area: modal.goal.area,
+                owner_id: modal.goal.owner_id,
+                deadline: r.deadline,
+                target_value: r.target === "" ? null : Number(r.target),
+                unit: modal.goal.unit,
+                status: "Não iniciada",
+              })))} />
           )}
           {modal.type === "editTask" && (
             <TaskForm title="Editar tarefa" initial={modal.task} profiles={profiles}
@@ -1019,7 +1063,7 @@ function DetailHeader({ label, title, description, owner, area, status, deadline
   );
 }
 
-function ChildHeader({ label, count, limit, limitReached, limitMsg, onAdd }) {
+function ChildHeader({ label, count, limit, limitReached, limitMsg, onAdd, onBreakdown }) {
   return (
     <div className="flex items-center justify-between mb-3">
       <h3 className="font-semibold text-[14px]">
@@ -1028,13 +1072,38 @@ function ChildHeader({ label, count, limit, limitReached, limitMsg, onAdd }) {
       {limitReached ? (
         <span className="text-[12px]" style={{ color: T.amber }} title={limitMsg}>Limite de {limit} atingido</span>
       ) : (
-        <button onClick={onAdd} className="flex items-center gap-1 text-[13px] font-medium" style={{ color: T.accentText }}><Plus size={14} /> Adicionar</button>
+        <div className="flex items-center gap-4">
+          {onBreakdown && (
+            <button onClick={onBreakdown} className="flex items-center gap-1 text-[13px] font-medium" style={{ color: T.accentText }}>
+              <Sparkles size={14} /> Desdobrar
+            </button>
+          )}
+          <button onClick={onAdd} className="flex items-center gap-1 text-[13px] font-medium" style={{ color: T.accentText }}><Plus size={14} /> Adicionar</button>
+        </div>
       )}
     </div>
   );
 }
 
-function YearlyDetail({ goal, quarterlyGoals, progressFn, resultFn, realizedFn, overallProgress, overallResult, realized, nameOf, onBack, onDelete, onAddChild, onOpenChild, limit, limitReached, limitMsg }) {
+/* Convite ao desdobramento: aparece quando a meta ainda não tem filhas.
+   É o caminho principal — criar uma a uma é a exceção. */
+function BreakdownInvite({ level, onBreakdown }) {
+  const alvo = level === "quarterly" ? "trimestres" : "meses";
+  return (
+    <Panel className="p-6 text-center">
+      <div className="w-10 h-10 rounded-xl flex items-center justify-center mx-auto mb-3" style={{ background: GRADIENT }}>
+        <Sparkles size={18} color="#fff" />
+      </div>
+      <p className="text-[14px] font-medium mb-1">Desdobrar automaticamente em {alvo}</p>
+      <p className="text-[12.5px] mb-4 max-w-[380px] mx-auto" style={{ color: T.textMuted }}>
+        O valor da meta é dividido pelos {alvo} que ela cobre. Você confere e ajusta antes de criar.
+      </p>
+      <GradientButton onClick={onBreakdown} className="px-4 py-2.5 rounded-xl">Desdobrar em {alvo}</GradientButton>
+    </Panel>
+  );
+}
+
+function YearlyDetail({ goal, quarterlyGoals, progressFn, resultFn, realizedFn, overallProgress, overallResult, realized, nameOf, onBack, onDelete, onAddChild, onBreakdown, onOpenChild, limit, limitReached, limitMsg }) {
   if (!goal) return null;
   const hasTarget = Number(goal.target_value) > 0;
   return (
@@ -1043,13 +1112,18 @@ function YearlyDetail({ goal, quarterlyGoals, progressFn, resultFn, realizedFn, 
         deadlineText={`${fmtDate(goal.start_date)} — ${fmtDate(goal.end_date)}`} onBack={onBack} onDelete={onDelete}
         progress={overallProgress} result={overallResult}
         valueText={hasTarget ? `${fmtValue(realized, goal.unit)} de ${fmtValue(goal.target_value, goal.unit)}` : ""} />
-      <ChildHeader label="Metas trimestrais relacionadas" count={quarterlyGoals.length} limit={limit} limitReached={limitReached} limitMsg={limitMsg} onAdd={onAddChild} />
-      <ChildGoalList items={quarterlyGoals} progressFn={progressFn} resultFn={resultFn} realizedFn={realizedFn} nameOf={nameOf} onOpen={onOpenChild} />
+      <ChildHeader label="Metas trimestrais relacionadas" count={quarterlyGoals.length} limit={limit} limitReached={limitReached} limitMsg={limitMsg}
+        onAdd={onAddChild} onBreakdown={quarterlyGoals.length > 0 ? onBreakdown : null} />
+      {quarterlyGoals.length === 0 ? (
+        <BreakdownInvite level="quarterly" onBreakdown={onBreakdown} />
+      ) : (
+        <ChildGoalList items={quarterlyGoals} progressFn={progressFn} resultFn={resultFn} realizedFn={realizedFn} nameOf={nameOf} onOpen={onOpenChild} />
+      )}
     </div>
   );
 }
 
-function QuarterlyDetail({ goal, parent, monthlyGoals, progressFn, resultFn, realizedFn, overallProgress, overallResult, realized, nameOf, onBack, onDelete, onAddChild, onOpenChild, limit, limitReached, limitMsg }) {
+function QuarterlyDetail({ goal, parent, monthlyGoals, progressFn, resultFn, realizedFn, overallProgress, overallResult, realized, nameOf, onBack, onDelete, onAddChild, onBreakdown, onOpenChild, limit, limitReached, limitMsg }) {
   if (!goal) return null;
   const hasTarget = Number(goal.target_value) > 0;
   return (
@@ -1064,8 +1138,13 @@ function QuarterlyDetail({ goal, parent, monthlyGoals, progressFn, resultFn, rea
           <div><p className="text-[11px] font-medium" style={{ color: T.accentText }}>Próxima ação</p><p className="text-[13.5px]">{goal.next_action}</p></div>
         </div>
       )}
-      <ChildHeader label="Metas mensais relacionadas" count={monthlyGoals.length} limit={limit} limitReached={limitReached} limitMsg={limitMsg} onAdd={onAddChild} />
-      <ChildGoalList items={monthlyGoals} progressFn={progressFn} resultFn={resultFn} realizedFn={realizedFn} nameOf={nameOf} onOpen={onOpenChild} />
+      <ChildHeader label="Metas mensais relacionadas" count={monthlyGoals.length} limit={limit} limitReached={limitReached} limitMsg={limitMsg}
+        onAdd={onAddChild} onBreakdown={monthlyGoals.length > 0 ? onBreakdown : null} />
+      {monthlyGoals.length === 0 ? (
+        <BreakdownInvite level="monthly" onBreakdown={onBreakdown} />
+      ) : (
+        <ChildGoalList items={monthlyGoals} progressFn={progressFn} resultFn={resultFn} realizedFn={realizedFn} nameOf={nameOf} onOpen={onOpenChild} />
+      )}
     </div>
   );
 }
@@ -1348,6 +1427,80 @@ function TaskForm({ title, initial, profiles, onSubmit, onDelete, onClose }) {
       </div>
       <GradientButton disabled={!data.name?.trim()} onClick={() => onSubmit(data)} className="w-full mt-5 py-2.5 rounded-xl">{initial ? "Salvar alterações" : "Criar tarefa"}</GradientButton>
       {initial && <button onClick={onDelete} className="w-full mt-2 text-[13px] font-medium py-2 rounded-xl transition-colors" style={{ color: T.red }}>Excluir tarefa</button>}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------- */
+/* Desdobramento automático                                                */
+/* ---------------------------------------------------------------------- */
+
+function BreakdownModal({ level, goal, plan, limitLeft, onConfirm, onClose }) {
+  const [rows, setRows] = useState(plan.map((p) => ({ ...p, target: p.target ?? "" })));
+  const cabe = rows.slice(0, limitLeft);
+  const cortou = rows.length - cabe.length;
+  const soma = cabe.reduce((a, r) => a + (Number(r.target) || 0), 0);
+  const alvo = Number(goal.target_value) || 0;
+  const bate = alvo === 0 || soma === alvo;
+
+  const setTarget = (i, v) => setRows((p) => p.map((r, j) => (j === i ? { ...r, target: v } : r)));
+
+  return (
+    <div className="p-5">
+      <div className="flex items-center justify-between mb-1">
+        <h3 className="font-semibold text-[16px]">
+          Desdobrar em {level === "quarterly" ? "trimestres" : "meses"}
+        </h3>
+        <IconButton icon={X} onClick={onClose} />
+      </div>
+      <p className="text-[12.5px] mb-4" style={{ color: T.textMuted }}>
+        {alvo > 0
+          ? `${fmtValue(alvo, goal.unit)} distribuídos pelos meses que a meta cobre. Pode ajustar antes de criar.`
+          : "Esta meta não tem valor definido, então os alvos vêm em branco. Preencha se quiser."}
+      </p>
+
+      {cabe.length === 0 ? (
+        <EmptyState text="Não há período pela frente para desdobrar." />
+      ) : (
+        <div className="flex flex-col gap-2">
+          {cabe.map((r, i) => (
+            <div key={r.label} className="rounded-xl p-3" style={{ border: `1px solid ${T.panelBorder}`, background: "#0E1019" }}>
+              <div className="flex items-center justify-between mb-2">
+                <div>
+                  <p className="text-[13.5px] font-medium">{r.label}</p>
+                  <p className="text-[11px]" style={{ color: T.textMuted }}>
+                    {r.monthsLabel ? `${r.monthsLabel} · ` : ""}até {fmtDate(r.deadline)}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11.5px]" style={{ color: T.textMuted }}>{goal.unit}</span>
+                  <input type="number" min="0" step="any" className={inputCls} style={{ ...inputStyle, width: 130 }}
+                    value={r.target} onChange={(e) => setTarget(i, e.target.value)} />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {alvo > 0 && cabe.length > 0 && (
+        <p className="text-[12px] mt-3" style={{ color: bate ? T.textMuted : T.amber }}>
+          Soma: {fmtValue(soma, goal.unit)} de {fmtValue(alvo, goal.unit)}
+          {!bate && " — não fecha com a meta. Dá pra criar assim mesmo, se for de propósito."}
+        </p>
+      )}
+
+      {cortou > 0 && (
+        <p className="text-[12px] mt-2" style={{ color: T.amber }}>
+          {cortou} {cortou === 1 ? "período ficou" : "períodos ficaram"} de fora: só cabem mais {limitLeft} no limite.
+        </p>
+      )}
+
+      {cabe.length > 0 && (
+        <GradientButton onClick={() => onConfirm(cabe)} className="w-full mt-5 py-2.5 rounded-xl">
+          Criar {cabe.length} {level === "quarterly" ? (cabe.length === 1 ? "meta trimestral" : "metas trimestrais") : cabe.length === 1 ? "meta mensal" : "metas mensais"}
+        </GradientButton>
+      )}
     </div>
   );
 }
