@@ -773,12 +773,13 @@ function Dashboard({ session }) {
               </GradientButton>
             </div>
             <QuarterlyBoard
-              yearlyGoals={yearlyGoals} quarterlyGoals={quarterlyGoals} monthlyGoals={monthlyGoals}
+              yearlyGoals={yearlyGoals} quarterlyGoals={quarterlyGoals} monthlyGoals={monthlyGoals} tasks={tasks}
               colorOfYearly={colorOfYearly}
               quarterlyProgress={quarterlyProgress} quarterlyResult={quarterlyResult} quarterlyRealized={quarterlyRealized}
               monthlyProgress={monthlyProgress} monthlyResult={monthlyResult}
               onOpenQuarterly={(id) => setDetail({ level: "quarterly", id })}
               onOpenMonthly={(id) => { setView("monthly"); setDetail({ level: "monthly", id }); }}
+              toggleTask={toggleTask} onOpenTask={(t) => setModal({ type: "editTask", task: t })}
             />
           </div>
         )}
@@ -1222,13 +1223,30 @@ function DualBars({ progress, result, hasTarget, labelWidth = 62, showPct = true
    metas do mês recolhidas dentro de cada trimestre até o usuário abrir.
    A tela responde "o que cada trimestre precisa entregar" — o detalhe
    do mês só aparece quando pedido. */
+/* Setinha de recolher/expandir. Desabilita quando não há nada dentro,
+   em vez de abrir um vazio. */
+function Caret({ open, empty, onClick, color, size = 15, title }) {
+  return (
+    <button
+      onClick={(e) => { e.stopPropagation(); onClick(); }}
+      disabled={empty}
+      title={title}
+      className="shrink-0 p-1 rounded-lg disabled:opacity-25"
+      style={{ color: open ? color : T.textMuted }}
+    >
+      {open ? <ChevronDown size={size} /> : <ChevronRight size={size} />}
+    </button>
+  );
+}
+
 function QuarterlyBoard({
-  yearlyGoals, quarterlyGoals, monthlyGoals, colorOfYearly,
+  yearlyGoals, quarterlyGoals, monthlyGoals, tasks, colorOfYearly,
   quarterlyProgress, quarterlyResult, quarterlyRealized,
-  monthlyProgress, monthlyResult, onOpenQuarterly, onOpenMonthly,
+  monthlyProgress, monthlyResult, onOpenQuarterly, onOpenMonthly, toggleTask, onOpenTask,
 }) {
+  // Um único mapa para os três níveis — os ids são UUIDs, não colidem.
   const [open, setOpen] = useState({});
-  const toggle = (id) => setOpen((p) => ({ ...p, [id]: !p[id] }));
+  const toggle = (id) => setOpen((p) => ({ ...p, [id]: !abertoDe(id) }));
 
   const grupos = yearlyGoals
     .map((y) => ({ yearly: y, items: quarterlyGoals.filter((q) => q.yearly_goal_id === y.id) }))
@@ -1236,6 +1254,15 @@ function QuarterlyBoard({
 
   // Trimestral cuja meta anual sumiu não pode simplesmente desaparecer da tela.
   const orfas = quarterlyGoals.filter((q) => !yearlyGoals.some((y) => y.id === q.yearly_goal_id));
+
+  const gruposIds = [...yearlyGoals.map((y) => y.id), "orfas"];
+  const todosIds = [...gruposIds, ...quarterlyGoals.map((q) => q.id), ...monthlyGoals.map((m) => m.id)];
+
+  /* Grupo anual abre por padrão: a tela precisa mostrar algo ao abrir.
+     Trimestre e mês começam fechados — é o detalhe que se pede. */
+  const abertoDe = (id) => open[id] ?? gruposIds.includes(id);
+  const algumAberto = todosIds.some(abertoDe);
+  const setTodos = (v) => setOpen(Object.fromEntries(todosIds.map((id) => [id, v])));
 
   if (quarterlyGoals.length === 0) {
     return (
@@ -1245,100 +1272,140 @@ function QuarterlyBoard({
     );
   }
 
-  const bloco = (yearly, items, cor) => (
-    <div key={yearly?.id || "orfas"}>
-      <div className="flex items-center gap-2.5 mb-3 pb-2" style={{ borderBottom: `1px solid ${T.panelBorder}` }}>
-        <span className="rounded-full shrink-0" style={{ width: 9, height: 9, background: cor }} />
-        <h3 className="text-[13.5px] font-semibold truncate">{yearly ? yearly.title : "Sem meta anual"}</h3>
-        <span className="text-[11.5px] shrink-0" style={{ color: T.textMuted }}>
-          {yearly && Number(yearly.target_value) > 0 ? `${fmtValue(yearly.target_value, yearly.unit)} · ` : ""}
-          {items.length} {items.length === 1 ? "trimestre" : "trimestres"}
-        </span>
-      </div>
-
-      <div className="flex flex-col gap-2.5">
-        {items.map((q) => {
-          const filhas = monthlyGoals.filter((m) => m.quarterly_goal_id === q.id);
-          const aberto = !!open[q.id];
-          const temAlvo = Number(q.target_value) > 0;
-          const st = statusColor[q.status] || statusColor["Não iniciada"];
-          return (
-            <div key={q.id}>
-              <Panel stripe={cor} className="p-4">
-                <div className="flex items-start gap-2.5">
-                  <button
-                    onClick={() => toggle(q.id)}
-                    disabled={filhas.length === 0}
-                    title={filhas.length === 0 ? "Sem metas do mês" : aberto ? "Recolher" : "Ver metas do mês"}
-                    className="shrink-0 p-1 rounded-lg mt-0.5 disabled:opacity-25"
-                    style={{ color: aberto ? cor : T.textMuted }}
-                  >
-                    {aberto ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                  </button>
-
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-start justify-between gap-3 mb-1">
-                      <button onClick={() => onOpenQuarterly(q.id)} className="text-left min-w-0 flex-1">
-                        <p className="text-[14px] font-semibold leading-snug truncate">{q.title}</p>
-                      </button>
-                      <Pill label={q.status} tone={st} />
-                    </div>
-
-                    <div className="flex items-center gap-2 mb-2.5 text-[11.5px]" style={{ color: T.textMuted }}>
-                      {temAlvo && (
-                        <span className="font-medium" style={{ color: cor }}>
-                          {fmtValue(quarterlyRealized(q.id), q.unit)} de {fmtValue(q.target_value, q.unit)}
-                        </span>
-                      )}
-                      <span>até {fmtDate(q.deadline)}</span>
-                      <span>·</span>
-                      <button onClick={() => toggle(q.id)} disabled={filhas.length === 0} className="disabled:cursor-default" style={{ color: filhas.length ? cor : T.textMuted }}>
-                        {filhas.length} {filhas.length === 1 ? "meta do mês" : "metas do mês"}
-                      </button>
-                    </div>
-
-                    <DualBars progress={quarterlyProgress(q.id)} result={quarterlyResult(q.id)} hasTarget={temAlvo} />
-                  </div>
-                </div>
-              </Panel>
-
-              {aberto && filhas.length > 0 && (
-                <div className="mt-1.5 ml-7 flex flex-col gap-1.5">
-                  {filhas.map((m) => {
-                    const mAlvo = Number(m.target_value) > 0;
-                    return (
-                      <button
-                        key={m.id}
-                        onClick={() => onOpenMonthly(m.id)}
-                        className="rounded-xl px-3.5 py-2.5 text-left flex items-center gap-3 transition-colors"
-                        style={{ background: "#0E1019", border: `1px solid ${T.panelBorder}`, borderLeft: `2px solid ${tint(cor, 0.5)}` }}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="text-[12.5px] font-medium truncate">{m.title}</p>
-                          <p className="text-[11px]" style={{ color: T.textMuted }}>
-                            {mAlvo ? `${fmtValue(m.realized_value, m.unit)} de ${fmtValue(m.target_value, m.unit)}` : "sem valor"} · até {fmtDate(m.deadline)}
-                          </p>
-                        </div>
-                        <div className="w-[150px] shrink-0">
-                          <DualBars progress={monthlyProgress(m.id)} result={monthlyResult(m.id)} hasTarget={mAlvo} labelWidth={48} showPct={false} />
-                        </div>
-                        <ChevronRight size={13} className="shrink-0" style={{ color: T.textMuted }} />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+  const linhaTarefa = (t, cor) => (
+    <div key={t.id} className="flex items-center gap-2.5 py-1.5">
+      <button onClick={() => toggleTask(t)} className="shrink-0" title={t.status === "Concluída" ? "Desmarcar" : "Marcar como concluída"}>
+        {t.status === "Concluída"
+          ? <CheckCircle2 size={16} style={{ color: T.green }} />
+          : <Circle size={16} style={{ color: T.textMuted }} />}
+      </button>
+      <button onClick={() => onOpenTask(t)} className="flex-1 text-left min-w-0">
+        <p className="text-[12.5px] truncate" style={{
+          color: t.status === "Concluída" ? T.textMuted : T.textPrimary,
+          textDecoration: t.status === "Concluída" ? "line-through" : "none",
+        }}>{t.name}</p>
+      </button>
+      <Pill label={t.priority} tone={priorityColor[t.priority] || priorityColor["Média"]} />
+      <span className="text-[10.5px] w-12 text-right shrink-0" style={{ color: T.textMuted }}>{fmtDate(t.deadline)}</span>
     </div>
   );
 
+  const bloco = (yearly, items, cor) => {
+    const chave = yearly?.id || "orfas";
+    const grupoAberto = abertoDe(chave);
+    return (
+      <div key={chave}>
+        <div
+          className="flex items-center gap-1.5 mb-3 pb-2 cursor-pointer"
+          style={{ borderBottom: `1px solid ${T.panelBorder}` }}
+          onClick={() => toggle(chave)}
+        >
+          <Caret open={grupoAberto} onClick={() => toggle(chave)} color={cor} size={16}
+            title={grupoAberto ? "Recolher esta meta anual" : "Ver os trimestres"} />
+          <span className="rounded-full shrink-0" style={{ width: 9, height: 9, background: cor }} />
+          <h3 className="text-[13.5px] font-semibold truncate ml-1">{yearly ? yearly.title : "Sem meta anual"}</h3>
+          <span className="text-[11.5px] shrink-0" style={{ color: T.textMuted }}>
+            {yearly && Number(yearly.target_value) > 0 ? `${fmtValue(yearly.target_value, yearly.unit)} · ` : ""}
+            {items.length} {items.length === 1 ? "trimestre" : "trimestres"}
+          </span>
+        </div>
+
+        {grupoAberto && (
+          <div className="flex flex-col gap-2.5">
+            {items.map((q) => {
+              const filhas = monthlyGoals.filter((m) => m.quarterly_goal_id === q.id);
+              const aberto = abertoDe(q.id);
+              const temAlvo = Number(q.target_value) > 0;
+              const st = statusColor[q.status] || statusColor["Não iniciada"];
+              return (
+                <div key={q.id}>
+                  <Panel stripe={cor} className="p-4">
+                    <div className="flex items-start gap-2.5">
+                      <Caret open={aberto} empty={filhas.length === 0} onClick={() => toggle(q.id)} color={cor}
+                        title={filhas.length === 0 ? "Sem metas do mês" : aberto ? "Recolher" : "Ver metas do mês"} />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-start justify-between gap-3 mb-1">
+                          <button onClick={() => onOpenQuarterly(q.id)} className="text-left min-w-0 flex-1">
+                            <p className="text-[14px] font-semibold leading-snug truncate">{q.title}</p>
+                          </button>
+                          <Pill label={q.status} tone={st} />
+                        </div>
+                        <div className="flex items-center gap-2 mb-2.5 text-[11.5px]" style={{ color: T.textMuted }}>
+                          {temAlvo && (
+                            <span className="font-medium" style={{ color: cor }}>
+                              {fmtValue(quarterlyRealized(q.id), q.unit)} de {fmtValue(q.target_value, q.unit)}
+                            </span>
+                          )}
+                          <span>até {fmtDate(q.deadline)}</span>
+                          <span>·</span>
+                          <button onClick={() => toggle(q.id)} disabled={filhas.length === 0} className="disabled:cursor-default" style={{ color: filhas.length ? cor : T.textMuted }}>
+                            {filhas.length} {filhas.length === 1 ? "meta do mês" : "metas do mês"}
+                          </button>
+                        </div>
+                        <DualBars progress={quarterlyProgress(q.id)} result={quarterlyResult(q.id)} hasTarget={temAlvo} />
+                      </div>
+                    </div>
+                  </Panel>
+
+                  {aberto && filhas.length > 0 && (
+                    <div className="mt-1.5 ml-7 flex flex-col gap-1.5">
+                      {filhas.map((m) => {
+                        const mAlvo = Number(m.target_value) > 0;
+                        const mAberto = abertoDe(m.id);
+                        const suasTarefas = tasks.filter((t) => t.monthly_goal_id === m.id);
+                        const feitas = suasTarefas.filter((t) => t.status === "Concluída").length;
+                        return (
+                          <div key={m.id} className="rounded-xl overflow-hidden"
+                            style={{ background: "#0E1019", border: `1px solid ${T.panelBorder}`, borderLeft: `2px solid ${tint(cor, 0.5)}` }}>
+                            <div className="px-2.5 py-2.5 flex items-center gap-2">
+                              <Caret open={mAberto} empty={suasTarefas.length === 0} onClick={() => toggle(m.id)} color={cor} size={13}
+                                title={suasTarefas.length === 0 ? "Sem tarefas" : mAberto ? "Recolher tarefas" : "Ver tarefas"} />
+                              <div className="min-w-0 flex-1">
+                                <p className="text-[12.5px] font-medium truncate">{m.title}</p>
+                                <p className="text-[11px]" style={{ color: T.textMuted }}>
+                                  {mAlvo ? `${fmtValue(m.realized_value, m.unit)} de ${fmtValue(m.target_value, m.unit)}` : "sem valor"}
+                                  {" · "}até {fmtDate(m.deadline)}
+                                  {suasTarefas.length > 0 && ` · ${feitas}/${suasTarefas.length} tarefas`}
+                                </p>
+                              </div>
+                              <div className="w-[150px] shrink-0">
+                                <DualBars progress={monthlyProgress(m.id)} result={monthlyResult(m.id)} hasTarget={mAlvo} labelWidth={48} showPct={false} />
+                              </div>
+                              <button onClick={() => onOpenMonthly(m.id)} className="shrink-0 p-1 rounded-lg" title="Abrir a meta do mês" style={{ color: T.textMuted }}>
+                                <ChevronRight size={13} />
+                              </button>
+                            </div>
+
+                            {mAberto && suasTarefas.length > 0 && (
+                              <div className="px-3 pb-2.5 pl-9" style={{ borderTop: `1px solid ${T.panelBorder}` }}>
+                                <div className="pt-1.5 flex flex-col">{suasTarefas.map((t) => linhaTarefa(t, cor))}</div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <div className="flex flex-col gap-7">
-      {grupos.map(({ yearly, items }) => bloco(yearly, items, colorOfYearly(yearly.id)))}
-      {orfas.length > 0 && bloco(null, orfas, T.textMuted)}
+    <div>
+      <div className="flex justify-end mb-3">
+        <button onClick={() => setTodos(!algumAberto)} className="text-[12px] font-medium" style={{ color: T.accentText }}>
+          {algumAberto ? "Recolher tudo" : "Expandir tudo"}
+        </button>
+      </div>
+      <div className="flex flex-col gap-7">
+        {grupos.map(({ yearly, items }) => bloco(yearly, items, colorOfYearly(yearly.id)))}
+        {orfas.length > 0 && bloco(null, orfas, T.textMuted)}
+      </div>
     </div>
   );
 }
