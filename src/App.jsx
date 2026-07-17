@@ -192,6 +192,59 @@ function EmptyState({ text }) {
   return <p className="text-sm py-6 text-center" style={{ color: T.textMuted }}>{text}</p>;
 }
 
+/* Faixa do foco ativo. Sem ela o usuário poderia achar que as outras
+   metas sumiram — o foco persiste entre telas e recargas. */
+function FocusBanner({ label, onClear }) {
+  return (
+    <div className="flex items-center justify-between gap-3 mb-4 rounded-xl px-3.5 py-2.5" style={{ background: T.accentBg, border: `1px solid ${T.accentBorder}` }}>
+      <div className="flex items-center gap-2 min-w-0">
+        <Focus size={14} className="shrink-0" style={{ color: T.accentText }} />
+        <span className="text-[12.5px] truncate">
+          <span style={{ color: T.textMuted }}>Focado em </span>
+          <span className="font-medium">{label}</span>
+        </span>
+      </div>
+      <button onClick={onClear} className="text-[12px] font-medium shrink-0" style={{ color: T.accentText }}>
+        Mostrar tudo
+      </button>
+    </div>
+  );
+}
+
+/* Botão "só este". Mesmo desenho no painel de trimestres e na lista mensal. */
+function SoloButton({ ativo, onClick, title, size = 13 }) {
+  return (
+    <button
+      onClick={(e) => { e.stopPropagation(); onClick(); }}
+      title={title}
+      className="shrink-0 p-1 rounded-lg transition-colors"
+      style={ativo ? { color: T.accentText, background: T.accentBg } : { color: T.textMuted }}
+      onMouseEnter={(e) => { if (!ativo) { e.currentTarget.style.color = T.textPrimary; e.currentTarget.style.background = "#1C1E2B"; } }}
+      onMouseLeave={(e) => { if (!ativo) { e.currentTarget.style.color = T.textMuted; e.currentTarget.style.background = "transparent"; } }}
+    >
+      <Focus size={size} />
+    </button>
+  );
+}
+
+/* O foco sobrevive a trocar de tela e a recarregar a página: é uma
+   escolha de trabalho ("estou tocando agosto"), não estado de tela. */
+const FOCO_KEY = "icone-execucao:foco";
+const lerFoco = () => {
+  try {
+    const v = JSON.parse(localStorage.getItem(FOCO_KEY));
+    return v && (v.nivel === "q" || v.nivel === "m") && typeof v.id === "string" ? v : null;
+  } catch {
+    return null; // localStorage bloqueado ou lixo gravado: segue sem foco.
+  }
+};
+const gravarFoco = (foco) => {
+  try {
+    if (foco) localStorage.setItem(FOCO_KEY, JSON.stringify(foco));
+    else localStorage.removeItem(FOCO_KEY);
+  } catch { /* sem persistência é degradação aceitável */ }
+};
+
 function GradientButton({ children, onClick, disabled, className = "" }) {
   return (
     <button onClick={onClick} disabled={disabled} className={`text-sm font-medium transition-opacity hover:opacity-90 disabled:opacity-40 ${className}`} style={{ background: GRADIENT, color: "#fff" }}>
@@ -339,6 +392,9 @@ function Dashboard({ session }) {
   const [modal, setModal] = useState(null);
   const [errorMsg, setErrorMsg] = useState("");
   const [cascading, setCascading] = useState(false);
+  const [foco, setFocoState] = useState(lerFoco); // { nivel: "q" | "m", id }
+
+  const setFoco = (v) => { setFocoState(v); gravarFoco(v); };
 
   const nameOf = (id) => profiles.find((p) => p.id === id)?.full_name || "—";
 
@@ -357,6 +413,32 @@ function Dashboard({ session }) {
     const m = monthlyGoals.find((x) => x.id === monthlyId);
     return yearlyOf(m?.quarterly_goal_id);
   };
+
+  /* Foco salvo apontando para meta excluída esconderia tudo e o usuário
+     não teria como sair — a faixa some junto. Limpa assim que detecta. */
+  useEffect(() => {
+    if (loading || !foco) return;
+    const existe = foco.nivel === "q"
+      ? quarterlyGoals.some((q) => q.id === foco.id)
+      : monthlyGoals.some((m) => m.id === foco.id);
+    if (!existe) setFoco(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, foco, quarterlyGoals, monthlyGoals]);
+
+  const alvoDoFoco = foco?.nivel === "q"
+    ? quarterlyGoals.find((q) => q.id === foco.id)
+    : monthlyGoals.find((m) => m.id === foco?.id);
+
+  // Alterna: clicar no que já está focado desfaz.
+  const alternarFoco = (nivel, id) =>
+    setFoco(foco?.nivel === nivel && foco?.id === id ? null : { nivel, id });
+
+  // Metas mensais visíveis conforme o foco corrente.
+  const mensaisVisiveis = foco?.nivel === "m"
+    ? monthlyGoals.filter((m) => m.id === foco.id)
+    : foco?.nivel === "q"
+      ? monthlyGoals.filter((m) => m.quarterly_goal_id === foco.id)
+      : monthlyGoals;
 
   const loadAll = async () => {
     setLoading(true);
@@ -780,16 +862,20 @@ function Dashboard({ session }) {
               onOpenQuarterly={(id) => setDetail({ level: "quarterly", id })}
               onOpenMonthly={(id) => { setView("monthly"); setDetail({ level: "monthly", id }); }}
               toggleTask={toggleTask} onOpenTask={(t) => setModal({ type: "editTask", task: t })}
+              foco={foco} alternarFoco={alternarFoco} limparFoco={() => setFoco(null)} rotuloFoco={alvoDoFoco?.title}
             />
           </div>
         )}
         {view === "monthly" && !detail && (
-          <GoalListView title="Metas Mensais" subtitle="O que precisa avançar este mês." items={monthlyGoals}
+          <GoalListView title="Metas Mensais" subtitle="O que precisa avançar este mês." items={mensaisVisiveis}
             progressFn={monthlyProgress} resultFn={monthlyResult} realizedFn={monthlyRealized}
             nameOf={nameOf} onOpen={(id) => setDetail({ level: "monthly", id })} onAdd={() => setModal({ type: "monthly" })}
             colorFn={(g) => colorOfYearly(yearlyOf(g.quarterly_goal_id)?.id)}
             originLabel={(g) => yearlyOfMonthly(g.id)?.title}
-            parentLabel={(g) => quarterlyGoals.find((q) => q.id === g.quarterly_goal_id)?.title} />
+            parentLabel={(g) => quarterlyGoals.find((q) => q.id === g.quarterly_goal_id)?.title}
+            foco={foco} rotuloFoco={alvoDoFoco?.title} limparFoco={() => setFoco(null)}
+            onFocus={(id) => alternarFoco("m", id)}
+            focoAtivoEm={(g) => foco?.nivel === "m" && foco.id === g.id} />
         )}
 
         {view === "yearly" && detail?.level === "yearly" && (
@@ -1138,7 +1224,7 @@ function TaskRow({ task, nameOf, onToggle, onOpen, showDate }) {
 /* Goal list & detail views                                                */
 /* ---------------------------------------------------------------------- */
 
-function GoalListView({ title, subtitle, items, progressFn, resultFn, realizedFn, nameOf, onOpen, onAdd, parentLabel, originLabel, colorFn, limit, limitReached, limitMsg }) {
+function GoalListView({ title, subtitle, items, progressFn, resultFn, realizedFn, nameOf, onOpen, onAdd, parentLabel, originLabel, colorFn, limit, limitReached, limitMsg, foco, rotuloFoco, limparFoco, onFocus, focoAtivoEm }) {
   return (
     <div>
       <div className="flex items-center justify-between mb-6">
@@ -1156,6 +1242,7 @@ function GoalListView({ title, subtitle, items, progressFn, resultFn, realizedFn
           <GradientButton onClick={onAdd} className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl"><Plus size={16} /> Nova meta</GradientButton>
         )}
       </div>
+      {foco && rotuloFoco && <FocusBanner label={rotuloFoco} onClear={limparFoco} />}
       {items.length === 0 ? (
         <Panel className="p-10"><EmptyState text="Nenhuma meta cadastrada ainda." /></Panel>
       ) : (
@@ -1169,8 +1256,12 @@ function GoalListView({ title, subtitle, items, progressFn, resultFn, realizedFn
             return (
               <Panel key={g.id} stripe={cor} className="p-5 cursor-pointer transition-colors">
                 <div onClick={() => onOpen(g.id)}>
-                  <div className="flex items-start justify-between mb-2">
-                    <p className="font-semibold text-[15px] leading-snug pr-3">{g.title}</p>
+                  <div className="flex items-start justify-between gap-2 mb-2">
+                    <p className="font-semibold text-[15px] leading-snug flex-1">{g.title}</p>
+                    {onFocus && (
+                      <SoloButton ativo={focoAtivoEm?.(g)} onClick={() => onFocus(g.id)} size={14}
+                        title={focoAtivoEm?.(g) ? "Mostrar todas as metas do mês" : "Só esta — esconde as outras"} />
+                    )}
                     <ChevronRight size={16} className="shrink-0 mt-1" style={{ color: T.textMuted }} />
                   </div>
                   {originLabel && originLabel(g) && <div className="mb-1"><OriginBadge color={cor} label={originLabel(g)} /></div>}
@@ -1243,6 +1334,7 @@ function QuarterlyBoard({
   yearlyGoals, quarterlyGoals, monthlyGoals, tasks, colorOfYearly,
   quarterlyProgress, quarterlyResult, quarterlyRealized,
   monthlyProgress, monthlyResult, onOpenQuarterly, onOpenMonthly, toggleTask, onOpenTask,
+  foco, alternarFoco, limparFoco, rotuloFoco,
 }) {
   // Um único mapa para os três níveis — os ids são UUIDs, não colidem.
   const [open, setOpen] = useState({});
@@ -1264,12 +1356,9 @@ function QuarterlyBoard({
   const algumAberto = todosIds.some(abertoDe);
   const setTodos = (v) => setOpen(Object.fromEntries(todosIds.map((id) => [id, v])));
 
-  /* Foco: esconde os irmãos de verdade, removendo-os da tela.
-     Recolher (open) só esconde os FILHOS de um card — o card em si
-     continua ali. Para sumir com os outros trimestres é preciso filtrar
-     o que é renderizado, e é isso que este estado faz. */
-  const [foco, setFoco] = useState(null); // { nivel: "q" | "m", id }
-
+  /* Foco esconde os irmãos de verdade, removendo-os da tela. Recolher
+     (open) só esconde os FILHOS de um card — o card em si continua ali.
+     Sumir com os outros trimestres exige filtrar o que é renderizado. */
   const trimestreDoFoco =
     foco?.nivel === "q" ? foco.id
       : foco?.nivel === "m" ? monthlyGoals.find((m) => m.id === foco.id)?.quarterly_goal_id
@@ -1278,32 +1367,15 @@ function QuarterlyBoard({
     ? quarterlyGoals.find((q) => q.id === trimestreDoFoco)?.yearly_goal_id || "orfas"
     : null;
 
-  const focar = (nivel, id) => {
-    // Clicar de novo no mesmo desfaz o foco.
-    if (foco?.nivel === nivel && foco?.id === id) { setFoco(null); return; }
-    setFoco({ nivel, id });
-    const trimestre = nivel === "q" ? id : monthlyGoals.find((m) => m.id === id)?.quarterly_goal_id;
+  // Abre o caminho até o alvo, senão o foco cairia num card fechado.
+  useEffect(() => {
+    if (!foco) return;
+    const trimestre = foco.nivel === "q" ? foco.id : monthlyGoals.find((m) => m.id === foco.id)?.quarterly_goal_id;
+    if (!trimestre) return;
     const grupo = quarterlyGoals.find((q) => q.id === trimestre)?.yearly_goal_id || "orfas";
-    // Abre o caminho até ele, senão o foco cairia num card fechado.
-    setOpen((p) => ({ ...p, [grupo]: true, [trimestre]: true, ...(nivel === "m" ? { [id]: true } : {}) }));
-  };
-
-  const rotuloFoco = foco?.nivel === "q"
-    ? quarterlyGoals.find((q) => q.id === foco.id)?.title
-    : monthlyGoals.find((m) => m.id === foco?.id)?.title;
-
-  const soloBtn = (onClick, titulo) => (
-    <button
-      onClick={(e) => { e.stopPropagation(); onClick(); }}
-      title={titulo}
-      className="shrink-0 p-1 rounded-lg transition-colors"
-      style={{ color: T.textMuted }}
-      onMouseEnter={(e) => { e.currentTarget.style.color = T.textPrimary; e.currentTarget.style.background = "#1C1E2B"; }}
-      onMouseLeave={(e) => { e.currentTarget.style.color = T.textMuted; e.currentTarget.style.background = "transparent"; }}
-    >
-      <Focus size={13} />
-    </button>
-  );
+    setOpen((p) => ({ ...p, [grupo]: true, [trimestre]: true, ...(foco.nivel === "m" ? { [foco.id]: true } : {}) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [foco]);
 
   if (quarterlyGoals.length === 0) {
     return (
@@ -1370,7 +1442,8 @@ function QuarterlyBoard({
                           <button onClick={() => onOpenQuarterly(q.id)} className="text-left min-w-0 flex-1">
                             <p className="text-[14px] font-semibold leading-snug truncate">{q.title}</p>
                           </button>
-                          {soloBtn(() => focar("q", q.id), foco?.nivel === "q" && foco.id === q.id ? "Mostrar todos os trimestres" : "Só este trimestre — esconde os outros")}
+                          <SoloButton ativo={foco?.nivel === "q" && foco.id === q.id} onClick={() => alternarFoco("q", q.id)}
+                            title={foco?.nivel === "q" && foco.id === q.id ? "Mostrar todos os trimestres" : "Só este trimestre — esconde os outros"} />
                           <Pill label={q.status} tone={st} />
                         </div>
                         <div className="flex items-center gap-2 mb-2.5 text-[11.5px]" style={{ color: T.textMuted }}>
@@ -1414,7 +1487,8 @@ function QuarterlyBoard({
                               <div className="w-[150px] shrink-0">
                                 <DualBars progress={monthlyProgress(m.id)} result={monthlyResult(m.id)} hasTarget={mAlvo} labelWidth={48} showPct={false} />
                               </div>
-                              {soloBtn(() => focar("m", m.id), foco?.nivel === "m" && foco.id === m.id ? "Mostrar todos os meses" : "Só este mês — esconde os outros")}
+                              <SoloButton ativo={foco?.nivel === "m" && foco.id === m.id} onClick={() => alternarFoco("m", m.id)}
+                                title={foco?.nivel === "m" && foco.id === m.id ? "Mostrar todos os meses" : "Só este mês — esconde os outros"} />
                               <button onClick={() => onOpenMonthly(m.id)} className="shrink-0 p-1 rounded-lg" title="Abrir a meta do mês" style={{ color: T.textMuted }}>
                                 <ChevronRight size={13} />
                               </button>
@@ -1446,18 +1520,7 @@ function QuarterlyBoard({
   return (
     <div>
       {foco ? (
-        <div className="flex items-center justify-between gap-3 mb-4 rounded-xl px-3.5 py-2.5" style={{ background: T.accentBg, border: `1px solid ${T.accentBorder}` }}>
-          <div className="flex items-center gap-2 min-w-0">
-            <Focus size={14} className="shrink-0" style={{ color: T.accentText }} />
-            <span className="text-[12.5px] truncate">
-              <span style={{ color: T.textMuted }}>Focado em </span>
-              <span className="font-medium">{rotuloFoco}</span>
-            </span>
-          </div>
-          <button onClick={() => setFoco(null)} className="text-[12px] font-medium shrink-0" style={{ color: T.accentText }}>
-            Mostrar tudo
-          </button>
-        </div>
+        <FocusBanner label={rotuloFoco} onClear={limparFoco} />
       ) : (
         <div className="flex justify-end mb-3">
           <button onClick={() => setTodos(!algumAberto)} className="text-[12px] font-medium" style={{ color: T.accentText }}>
