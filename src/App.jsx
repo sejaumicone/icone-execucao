@@ -5,7 +5,7 @@ import { templateTasksFor } from "./taskTemplates";
 import {
   LayoutDashboard, Target, Calendar, CalendarDays, Settings, CheckCircle2,
   Circle, AlertTriangle, ChevronRight, ChevronLeft, ChevronDown, Plus, X,
-  TrendingUp, Flag, Users, Sparkles, Trash2, LogOut, Loader2,
+  TrendingUp, Flag, Users, Sparkles, Trash2, LogOut, Loader2, Focus,
 } from "lucide-react";
 import {
   LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
@@ -1264,6 +1264,47 @@ function QuarterlyBoard({
   const algumAberto = todosIds.some(abertoDe);
   const setTodos = (v) => setOpen(Object.fromEntries(todosIds.map((id) => [id, v])));
 
+  /* Foco: esconde os irmãos de verdade, removendo-os da tela.
+     Recolher (open) só esconde os FILHOS de um card — o card em si
+     continua ali. Para sumir com os outros trimestres é preciso filtrar
+     o que é renderizado, e é isso que este estado faz. */
+  const [foco, setFoco] = useState(null); // { nivel: "q" | "m", id }
+
+  const trimestreDoFoco =
+    foco?.nivel === "q" ? foco.id
+      : foco?.nivel === "m" ? monthlyGoals.find((m) => m.id === foco.id)?.quarterly_goal_id
+        : null;
+  const grupoDoFoco = trimestreDoFoco
+    ? quarterlyGoals.find((q) => q.id === trimestreDoFoco)?.yearly_goal_id || "orfas"
+    : null;
+
+  const focar = (nivel, id) => {
+    // Clicar de novo no mesmo desfaz o foco.
+    if (foco?.nivel === nivel && foco?.id === id) { setFoco(null); return; }
+    setFoco({ nivel, id });
+    const trimestre = nivel === "q" ? id : monthlyGoals.find((m) => m.id === id)?.quarterly_goal_id;
+    const grupo = quarterlyGoals.find((q) => q.id === trimestre)?.yearly_goal_id || "orfas";
+    // Abre o caminho até ele, senão o foco cairia num card fechado.
+    setOpen((p) => ({ ...p, [grupo]: true, [trimestre]: true, ...(nivel === "m" ? { [id]: true } : {}) }));
+  };
+
+  const rotuloFoco = foco?.nivel === "q"
+    ? quarterlyGoals.find((q) => q.id === foco.id)?.title
+    : monthlyGoals.find((m) => m.id === foco?.id)?.title;
+
+  const soloBtn = (onClick, titulo) => (
+    <button
+      onClick={(e) => { e.stopPropagation(); onClick(); }}
+      title={titulo}
+      className="shrink-0 p-1 rounded-lg transition-colors"
+      style={{ color: T.textMuted }}
+      onMouseEnter={(e) => { e.currentTarget.style.color = T.textPrimary; e.currentTarget.style.background = "#1C1E2B"; }}
+      onMouseLeave={(e) => { e.currentTarget.style.color = T.textMuted; e.currentTarget.style.background = "transparent"; }}
+    >
+      <Focus size={13} />
+    </button>
+  );
+
   if (quarterlyGoals.length === 0) {
     return (
       <Panel className="p-10">
@@ -1312,8 +1353,9 @@ function QuarterlyBoard({
 
         {grupoAberto && (
           <div className="flex flex-col gap-2.5">
-            {items.map((q) => {
-              const filhas = monthlyGoals.filter((m) => m.quarterly_goal_id === q.id);
+            {(foco ? items.filter((q) => q.id === trimestreDoFoco) : items).map((q) => {
+              const todasFilhas = monthlyGoals.filter((m) => m.quarterly_goal_id === q.id);
+              const filhas = foco?.nivel === "m" ? todasFilhas.filter((m) => m.id === foco.id) : todasFilhas;
               const aberto = abertoDe(q.id);
               const temAlvo = Number(q.target_value) > 0;
               const st = statusColor[q.status] || statusColor["Não iniciada"];
@@ -1321,13 +1363,14 @@ function QuarterlyBoard({
                 <div key={q.id}>
                   <Panel stripe={cor} className="p-4">
                     <div className="flex items-start gap-2.5">
-                      <Caret open={aberto} empty={filhas.length === 0} onClick={() => toggle(q.id)} color={cor}
-                        title={filhas.length === 0 ? "Sem metas do mês" : aberto ? "Recolher" : "Ver metas do mês"} />
+                      <Caret open={aberto} empty={todasFilhas.length === 0} onClick={() => toggle(q.id)} color={cor}
+                        title={todasFilhas.length === 0 ? "Sem metas do mês" : aberto ? "Recolher" : "Ver metas do mês"} />
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-start justify-between gap-3 mb-1">
+                        <div className="flex items-start justify-between gap-2 mb-1">
                           <button onClick={() => onOpenQuarterly(q.id)} className="text-left min-w-0 flex-1">
                             <p className="text-[14px] font-semibold leading-snug truncate">{q.title}</p>
                           </button>
+                          {soloBtn(() => focar("q", q.id), foco?.nivel === "q" && foco.id === q.id ? "Mostrar todos os trimestres" : "Só este trimestre — esconde os outros")}
                           <Pill label={q.status} tone={st} />
                         </div>
                         <div className="flex items-center gap-2 mb-2.5 text-[11.5px]" style={{ color: T.textMuted }}>
@@ -1338,8 +1381,8 @@ function QuarterlyBoard({
                           )}
                           <span>até {fmtDate(q.deadline)}</span>
                           <span>·</span>
-                          <button onClick={() => toggle(q.id)} disabled={filhas.length === 0} className="disabled:cursor-default" style={{ color: filhas.length ? cor : T.textMuted }}>
-                            {filhas.length} {filhas.length === 1 ? "meta do mês" : "metas do mês"}
+                          <button onClick={() => toggle(q.id)} disabled={todasFilhas.length === 0} className="disabled:cursor-default" style={{ color: todasFilhas.length ? cor : T.textMuted }}>
+                            {todasFilhas.length} {todasFilhas.length === 1 ? "meta do mês" : "metas do mês"}
                           </button>
                         </div>
                         <DualBars progress={quarterlyProgress(q.id)} result={quarterlyResult(q.id)} hasTarget={temAlvo} />
@@ -1371,6 +1414,7 @@ function QuarterlyBoard({
                               <div className="w-[150px] shrink-0">
                                 <DualBars progress={monthlyProgress(m.id)} result={monthlyResult(m.id)} hasTarget={mAlvo} labelWidth={48} showPct={false} />
                               </div>
+                              {soloBtn(() => focar("m", m.id), foco?.nivel === "m" && foco.id === m.id ? "Mostrar todos os meses" : "Só este mês — esconde os outros")}
                               <button onClick={() => onOpenMonthly(m.id)} className="shrink-0 p-1 rounded-lg" title="Abrir a meta do mês" style={{ color: T.textMuted }}>
                                 <ChevronRight size={13} />
                               </button>
@@ -1395,16 +1439,35 @@ function QuarterlyBoard({
     );
   };
 
+  // Sob foco, só o ramo que leva até o alvo continua na tela.
+  const gruposVisiveis = foco ? grupos.filter((g) => g.yearly.id === grupoDoFoco) : grupos;
+  const orfasVisiveis = foco ? (grupoDoFoco === "orfas" ? orfas : []) : orfas;
+
   return (
     <div>
-      <div className="flex justify-end mb-3">
-        <button onClick={() => setTodos(!algumAberto)} className="text-[12px] font-medium" style={{ color: T.accentText }}>
-          {algumAberto ? "Recolher tudo" : "Expandir tudo"}
-        </button>
-      </div>
+      {foco ? (
+        <div className="flex items-center justify-between gap-3 mb-4 rounded-xl px-3.5 py-2.5" style={{ background: T.accentBg, border: `1px solid ${T.accentBorder}` }}>
+          <div className="flex items-center gap-2 min-w-0">
+            <Focus size={14} className="shrink-0" style={{ color: T.accentText }} />
+            <span className="text-[12.5px] truncate">
+              <span style={{ color: T.textMuted }}>Focado em </span>
+              <span className="font-medium">{rotuloFoco}</span>
+            </span>
+          </div>
+          <button onClick={() => setFoco(null)} className="text-[12px] font-medium shrink-0" style={{ color: T.accentText }}>
+            Mostrar tudo
+          </button>
+        </div>
+      ) : (
+        <div className="flex justify-end mb-3">
+          <button onClick={() => setTodos(!algumAberto)} className="text-[12px] font-medium" style={{ color: T.accentText }}>
+            {algumAberto ? "Recolher tudo" : "Expandir tudo"}
+          </button>
+        </div>
+      )}
       <div className="flex flex-col gap-7">
-        {grupos.map(({ yearly, items }) => bloco(yearly, items, colorOfYearly(yearly.id)))}
-        {orfas.length > 0 && bloco(null, orfas, T.textMuted)}
+        {gruposVisiveis.map(({ yearly, items }) => bloco(yearly, items, colorOfYearly(yearly.id)))}
+        {orfasVisiveis.length > 0 && bloco(null, orfasVisiveis, T.textMuted)}
       </div>
     </div>
   );
