@@ -1,52 +1,50 @@
 # Execução — Ícone
 
-Painel de gestão estratégica, metas e execução (Anual → Trimestral → Mensal → Tarefas), conectado ao Supabase.
+Painel de execução baseado em 3 pilares (Comercial, Financeiro, Operações),
+com trimestres e meses gerados automaticamente e tarefas sugeridas por alavanca.
 
-## 1. Configurar localmente
+## Como funciona
+
+1. **Onboarding** — o gestor define 1 meta anual por pilar (3 no total).
+2. O sistema cria sozinho os 4 trimestres, os 12 meses e as tarefas do mês.
+3. **Uso diário** — abre em "Hoje", conclui as tarefas do dia.
+4. **Fechamento mensal** — informa o realizado de cada pilar; o progresso do
+   resultado sobe em cascata até a meta anual.
+
+### Tipos de métrica
+
+| Tipo | Exemplo | Distribuição trimestral |
+|---|---|---|
+| acumulo | Faturar R$ 1,2M | Linear (25% do volume) |
+| marco | Padronizar 4 processos | Linear (1 por trimestre) |
+| nivel | Margem 12% → 20% | Progressiva (15/22/28/35) |
+| reducao | Inadimplência 8% → 3% | Progressiva (15/22/28/35) |
+
+## Rodar localmente
 
 ```bash
 npm install
-cp .env.example .env
-```
-
-Abra o `.env` e preencha com os dados do seu projeto Supabase (**Project Settings → API**):
-
-```
-VITE_SUPABASE_URL=https://SEU-PROJETO.supabase.co
-VITE_SUPABASE_ANON_KEY=SUA-ANON-KEY-AQUI
-```
-
-Rode o schema SQL (`schema-supabase.sql`) no **SQL Editor** do Supabase antes de continuar.
-
-## 2. Rodar localmente
-
-```bash
+cp .env.example .env   # e cole a anon key
 npm run dev
 ```
 
-Acesse http://localhost:5173, crie uma conta pela tela de login (isso já cria seu perfil automaticamente) e comece a cadastrar metas.
+## Variáveis de ambiente
 
-## 3. Subir no GitHub
-
-```bash
-git init
-git add .
-git commit -m "Primeira versão do painel de execução"
-git branch -M main
-git remote add origin https://github.com/SEU-USUARIO/icone-execucao.git
-git push -u origin main
+```
+VITE_SUPABASE_URL=https://uxbdyvpydknalxzyuoux.supabase.co
+VITE_SUPABASE_ANON_KEY=<anon/publishable key do Supabase>
 ```
 
-## 4. Deploy na Vercel
+A URL usa o código do projeto, **não** o nome dele.
 
-1. Importe o repositório do GitHub em vercel.com/new
-2. Em **Environment Variables**, adicione as mesmas duas variáveis do `.env`:
-   - `VITE_SUPABASE_URL`
-   - `VITE_SUPABASE_ANON_KEY`
-3. Deploy — pronto, a Vercel atualiza sozinha a cada push no GitHub.
+## Banco
+
+O schema já está aplicado no Supabase. O arquivo `schema-v2.sql` fica como
+referência. Tabelas: `annual_goals`, `quarter_targets`, `month_targets`,
+`exec_tasks`.
 
 ## Estrutura
 
-- `src/App.jsx` — toda a aplicação (auth, dashboard, metas, tarefas)
-- `src/supabaseClient.js` — conexão com o Supabase
-- `schema-supabase.sql` (na raiz do projeto de saída) — script para criar as tabelas no Supabase
+- `src/domain.js` — regras de negócio: pilares, alavancas, distribuição, tarefas
+- `src/ui.jsx` — tokens visuais e componentes base
+- `src/App.jsx` — telas: login, onboarding, dashboard, pilares, fechamento
